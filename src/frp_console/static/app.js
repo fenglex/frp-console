@@ -154,8 +154,21 @@
     timer = setInterval(function () { if (document.visibilityState === 'visible') tick(); }, interval);
   }
 
+  // ---- 6. filter selects auto-submit on change
+  function initAutoFilters(root) {
+    (root || document).querySelectorAll('.filters form').forEach(function (form) {
+      if (form.dataset.autoBound) return;
+      form.dataset.autoBound = '1';
+      form.querySelectorAll('select').forEach(function (sel) {
+        sel.addEventListener('change', function () { form.submit(); });
+      });
+      var btn = form.querySelector('button[type=submit]');
+      if (btn) btn.hidden = true;
+    });
+  }
+
   function enhance(root) {
-    scanTs(root); initConfirms(root); initCopy(root); initTunnelForm(root); initPoll(root);
+    scanTs(root); initConfirms(root); initCopy(root); initTunnelForm(root); initPoll(root); initAutoFilters(root);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { enhance(document); });
   else enhance(document);

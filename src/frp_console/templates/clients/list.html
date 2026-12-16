@@ -7,6 +7,7 @@
     <h2>客户端（{{ views|length }}）</h2>
     <div class="filters">
       <form method="get" action="/clients" class="inline">
+        <span class="filter-label">状态</span>
         <select name="state">
           <option value="">全部状态</option>
           {% for s,lab in [('ok','正常'),('pending','待拉取'),('drift','漂移'),('failed','失败'),('offline','离线')] %}
