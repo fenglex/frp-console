@@ -35,6 +35,8 @@ class Frps(Base):
     # frps auth.token. Recoverable by design (it must be rendered into client configs);
     # never returned by any read API or page — write-only in the UI.
     token: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # frps server version (e.g. "0.72.1"), displayed on the dashboard.
+    version: Mapped[str] = mapped_column(Text, nullable=False, default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -213,20 +215,4 @@ class Session(Base):
     user: Mapped[User] = relationship()
 
 
-class Audit(Base):
-    __tablename__ = "audit"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
-    actor: Mapped[str] = mapped_column(Text, nullable=False)
-    action: Mapped[str] = mapped_column(Text, nullable=False, index=True)
-    object_type: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    object_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    before_json: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    after_json: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    snapshot_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    result: Mapped[str] = mapped_column(Text, nullable=False, default="ok")
-    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
-
-
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2

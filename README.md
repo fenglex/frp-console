@@ -28,11 +28,14 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
   desired；重复发布同一内容直接拒绝；回滚选择任意历史快照，恢复隧道定义并发布新 rev。
 - **状态机**：`ok / pending / drift / failed / offline`。agent 每个周期上报
   applied 哈希 + frpc /api/status；applied ≠ desired、代理未 running、frpc 进程不在、
-  上报出错分别落 drift / failed；配置文件被外部篡改会被 agent 自动恢复（审计留痕）；
-  超过 `FRP_CONSOLE_OFFLINE_AFTER`（秒，默认 90）无上报判 offline。
-- **审计**：所有变更（who/when/before/after/快照号）入库，UI 可查。
-- **用户与角色**：admin / operator / viewer；viewer 只读；scrypt 密码哈希；会话
-  cookie + per-session CSRF；登录失败锁定；首次登录强制改密。
+  上报出错分别落 drift / failed；配置文件被外部篡改会被 agent 自动恢复（下次
+  上报比对 desired 哈希即可发现）；超过 `FRP_CONSOLE_OFFLINE_AFTER`（秒，默认 90）
+  无上报判 offline。
+- **单账号**：只有一个 admin 账号（首次启动创建 admin/admin，登录后可改密）；
+  scrypt 密码哈希；会话 cookie + per-session CSRF；登录失败锁定。
+- **版本与回滚**：每客户端固定保留最近 `FRP_CONSOLE_SNAPSHOT_KEEP`（默认 10）个
+  配置快照，可在 UI/CLI 里回滚到任意保留版本；总览页展示各客户端 frpc 版本与
+  frps 版本，心跳时间显示完整日期+时分秒。
 - **frp 发行包**：从 GitHub Release 下载（校验 sha256）或离线 `frp import`；客户端
   安装时按 os/arch/version 从服务端下载对应二进制。
 
@@ -46,10 +49,11 @@ bash src/frp_console/deploy/install-server.sh \
     # 可选：--port 18000  --data-dir /var/lib/frp-console  --no-fetch-frp
 ```
 
-脚本做完全部事情：建 `/opt/frp-console/venv` 并安装本包 → 初始化数据库并创建 admin
-（打印一次性初始密码，同时存到 `/opt/frp-console/initial_admin_password.txt`，登录
-改密后删除）→ 装 systemd 服务 `frp-console` 并启动 → `/healthz` 健康检查 → 预取
-frp 发行包（无外网时仅告警，之后可离线导入）。幂等：重复执行即升级，不动数据库。
+脚本做完全部事情：建 `/opt/frp-console/venv` 并安装本包 → 初始化数据库（首次启动
+自动创建默认账号 **admin / admin**，登录后请改密）→ 装 systemd 服务 `frp-console`
+并启动 → `/healthz` 健康检查 → 预取 frp 发行包（无外网时仅告警，之后可离线导入）。
+幂等：重复执行即升级，自动迁移旧库（v1→v2 会删除审计表、只保留 admin 账号并把其
+密码重置为 admin）。
 
 运维：
 
@@ -97,10 +101,8 @@ frp-console status [client]                    # 状态总览
 frp-console history <client>                   # 发布/回滚/上报历史
 frp-console rollback <client> --snapshot N     # 回滚到快照
 frp-console frp fetch|import|list              # frp 发行包管理
-frp-console user create|list|reset-password|set-role|disable
 frp-console agent print|enable|disable         # 客户端 agent 的 systemd 单元
 frp-console doctor                             # 环境自检（目录/权限/frps可达/frp包）
-frp-console audit                              # 审计日志
 ```
 
 ## Agent API（供脚本对接）
@@ -128,7 +130,7 @@ frp-console audit                              # 审计日志
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest tests/        # 38 个单测：渲染/发布/回滚/状态机/agent API/Web/角色
+.venv/bin/pytest tests/        # 38 个单测：渲染/发布/回滚/状态机/agent API/Web
 ```
 
 设计文档：`frp-console-design.md`（含与实现的对应关系）。

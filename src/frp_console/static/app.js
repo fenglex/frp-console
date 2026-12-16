@@ -9,10 +9,8 @@
     var d = new Date(iso);
     if (isNaN(d.getTime())) return;
     var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    var now = new Date();
-    var sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    var hm = p(d.getHours()) + ':' + p(d.getMinutes());
-    el.textContent = sameDay ? hm : (p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + hm);
+    el.textContent = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' '
+      + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
     el.title = d.toLocaleString();
   }
   function scanTs(root) { (root || document).querySelectorAll('.ts[data-ts]').forEach(renderTs); }

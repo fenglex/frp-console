@@ -28,7 +28,7 @@
   {% else %}<p class="muted small">暂无 frpc 上报的代理状态（可能尚未接入或刚启动）。</p>{% endif %}
   {% if acks %}
   <div class="small muted" style="margin-top:8px">最近回执：
-    {% for a in acks %}{{ m.ts(a.created_at) }} applied={{ a.applied_hash[:8] if a.applied_hash }}{% if a.error %} err={{ a.error[:60] }}{% endif %}{{ ' · ' if not loop.last }}{% endfor %}
+    {% for a in acks %}{{ m.ts(a.at) }} applied={{ a.applied_hash[:8] if a.applied_hash }}{% if a.error %} err={{ a.error[:60] }}{% endif %}{{ ' · ' if not loop.last }}{% endfor %}
   </div>
   {% endif %}
 </div>

@@ -93,7 +93,7 @@ async def login_submit(request: Request):
             settings_login_fail(settings, username)
             return _render(request, None, "login.html", error="用户名或密码错误", active="login")
         token, _csrf = auth.create_session(s, row.id, client_ip(request), request.headers.get("user-agent", ""), settings.session_idle_minutes)
-    resp = RedirectResponse("/me/password" if row.must_change_pwd else "/", status_code=303)
+    resp = RedirectResponse("/", status_code=303)
     resp.set_cookie(
         COOKIE_NAME, token, httponly=True, samesite="lax",
         secure=settings.secure_cookie, max_age=settings.session_idle_minutes * 60,
@@ -143,7 +143,7 @@ async def my_password_submit(request: Request, user: User = Depends(require_user
         return _render(request, user, "me_password.html", error="密码至少 8 位", active="")
     if p1 != p2:
         return _render(request, user, "me_password.html", error="两次输入的密码不一致", active="")
-    service.user_set_password(user.username, user.id, p1, must_change=False)
+    service.user_set_password(user.username, user.id, p1)
     flash_set(request, "密码已更新", "ok")
     return RedirectResponse("/", status_code=303)
 
@@ -154,11 +154,9 @@ def dashboard(request: Request, user: User = Depends(require_page_user)):
     settings = load_settings()
     views = service.all_client_views(settings)
     counts = service.state_counts(settings)
-    recent = service.push_list(limit=10)
-    client_map = {c.id: c for c in service.client_list()}
     return _render(
         request, user, "dashboard.html",
-        views=views, counts=counts, recent=recent, client_map=client_map, active="dashboard",
+        views=views, counts=counts, active="dashboard",
     )
 
 
@@ -434,41 +432,7 @@ async def tunnel_toggle(request: Request, client_id: int, tunnel_id: int, user: 
         ("隧道已启用；下发后生效" if enable else "隧道已停用；下发后生效"), "ok", f"/clients/{client_id}", request)
 
 
-# ====================================================================== changes
-@router.get("/changes", response_class=HTMLResponse)
-def changes_list(request: Request, user: User = Depends(require_page_user)):
-    pushes = service.push_list(limit=100)
-    client_map = {c.id: c for c in service.client_list()}
-    return _render(request, user, "changes/list.html", pushes=pushes, client_map=client_map, active="changes")
-
-
-@router.get("/changes/{push_id}", response_class=HTMLResponse)
-def changes_detail(request: Request, push_id: int, user: User = Depends(require_page_user)):
-    push = service.push_get(push_id)
-    snap = service.snapshot_get(push.snapshot_id) if push.snapshot_id else None
-    prev = service.previous_snapshot(snap) if snap else None
-    diff_rows = []
-    if snap:
-        a_text = prev.config_text if prev else ""
-        diff = difflib.unified_diff(
-            (prev.config_text if prev else "").splitlines(), snap.config_text.splitlines(),
-            fromfile=f"上一版本 #{prev.id}" if prev else "（首次下发）", tofile=f"本次 #{snap.id}", lineterm="",
-        )
-        for line in list(diff)[2:]:
-            tag = line[:1] if line[:1] in ("+", "-") else " "
-            diff_rows.append({"tag": tag, "text": line})
-    ack = None
-    if push.status != "failed":
-        for a in service.acks_for(push.client_id, limit=10):
-            if a.push_id == push.id:
-                ack = a
-                break
-    client = service.client_get(push.client_id)
-    return _render(request, user, "changes/detail.html", push=push, snap=snap, prev=prev, diff_rows=diff_rows,
-                   ack=ack, client=client, active="changes")
-
-
-# ====================================================================== snapshots
+# ====================================================================== frps instances
 @router.get("/snapshots", response_class=HTMLResponse)
 def snapshots_list(request: Request, user: User = Depends(require_page_user)):
     snaps = service.snapshot_list(limit=200)
@@ -481,14 +445,6 @@ def snapshots_detail(request: Request, snapshot_id: int, user: User = Depends(re
     snap = service.snapshot_get(snapshot_id)
     client = service.client_get(snap.client_id)
     return _render(request, user, "snapshots/detail.html", snap=snap, client=client, active="snapshots")
-
-
-# ====================================================================== audit
-@router.get("/audit", response_class=HTMLResponse)
-def audit_page(request: Request, user: User = Depends(require_page_user), actor: str = "", action: str = "", q: str = ""):
-    rows = service.audit_list(actor=actor, action=action, q=q, limit=300)
-    return _render(request, user, "audit.html", rows=rows, actors=service.audit_actors(),
-                   actions=service.audit_actions(), f_actor=actor, f_action=action, f_q=q, active="audit")
 
 
 # ====================================================================== frps instances
@@ -507,9 +463,11 @@ async def frps_submit(request: Request, user: User = Depends(require_admin)):
             return service.frps_update(user.username, int(fid), name=str(form.get("name", "")).strip() or None,
                                        addr=str(form.get("addr", "")).strip() or None,
                                        port=int(form.get("port", 7000) or 7000),
-                                       token=str(form.get("token", "")), notes=str(form.get("notes", "")))
+                                       token=str(form.get("token", "")), notes=str(form.get("notes", "")),
+                                       version=str(form.get("version", "")))
         return service.frps_create(user.username, name=str(form.get("name", "")).strip(), addr=str(form.get("addr", "")).strip(),
-                                   port=int(form.get("port", 7000) or 7000), token=str(form.get("token", "")), notes=str(form.get("notes", "")))
+                                   port=int(form.get("port", 7000) or 7000), token=str(form.get("token", "")), notes=str(form.get("notes", "")),
+                                   version=str(form.get("version", "")))
     return _svc(call, request, user, "/frps") or _redirect("frps 已保存", "ok", "/frps", request)
 
 
@@ -522,56 +480,6 @@ async def frps_delete_submit(request: Request, frps_id: int, user: User = Depend
     def call():
         return service.frps_delete(user.username, frps_id)
     return _svc(call, request, user, "/frps") or _redirect("frps 已删除", "ok", "/frps", request)
-
-
-# ====================================================================== users
-@router.get("/users", response_class=HTMLResponse)
-def users_page(request: Request, user: User = Depends(require_admin)):
-    return _render(request, user, "users.html", rows=service.user_list(), error="", active="users")
-
-
-@router.post("/users")
-async def users_submit(request: Request, user: User = Depends(require_admin)):
-    form = await _form(request)
-
-    def call():
-        return service.user_create(user.username, str(form.get("username", "")).strip(),
-                                   str(form.get("password", "")), str(form.get("role", "viewer")))
-    return _svc(call, request, user, "/users") or _redirect("用户已创建", "ok", "/users", request)
-
-
-@router.post("/users/{user_id}/update")
-async def users_update(request: Request, user_id: int, user: User = Depends(require_admin)):
-    form = await _form(request)
-    role = str(form.get("role", ""))
-    disabled = str(form.get("disabled", "")) in ("1", "true")
-
-    def call():
-        return service.user_update(user.username, user_id, role=role or None, disabled=disabled)
-    return _svc(call, request, user, "/users") or _redirect("用户已更新", "ok", "/users", request)
-
-
-@router.post("/users/{user_id}/password")
-async def users_password(request: Request, user_id: int, user: User = Depends(require_admin)):
-    form = await _form(request)
-    holder: list[str] = []
-    try:
-        holder.append(service.user_set_password(user.username, user_id, str(form.get("password", "")), must_change=True))
-    except service.ServiceError as e:
-        flash_set(request, f"{e}", "error")
-        return RedirectResponse("/users", status_code=303)
-    return _redirect(f"密码已重置，新初始密码（只显示一次）：{holder[0]}", "warn", "/users", request)
-
-
-@router.post("/users/{user_id}/delete")
-async def users_delete(request: Request, user_id: int, user: User = Depends(require_admin)):
-    form = await _form(request)
-    if not str(form.get("note", "")).strip():
-        return _redirect("请填写操作原因后再执行删除", "error", "/users", request)
-
-    def call():
-        return service.user_delete(user.username, user_id)
-    return _svc(call, request, user, "/users") or _redirect("用户已删除", "ok", "/users", request)
 
 
 # ====================================================================== install script

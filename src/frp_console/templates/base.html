@@ -14,13 +14,11 @@
     <nav>
       <a href="/" class="{{ 'on' if active == 'dashboard' }}">总览</a>
       <a href="/clients" class="{{ 'on' if active == 'clients' }}">客户端</a>
-      <a href="/changes" class="{{ 'on' if active == 'changes' }}">变更</a>
+      <a href="/frps" class="{{ 'on' if active == 'frps' }}">frps</a>
       <a href="/snapshots" class="{{ 'on' if active == 'snapshots' }}">快照</a>
-      <a href="/audit" class="{{ 'on' if active == 'audit' }}">审计</a>
-      {% if user.role == 'admin' %}<a href="/users" class="{{ 'on' if active == 'users' }}">用户</a>{% endif %}
     </nav>
     <div class="topbar-user">
-      <span class="muted">{{ user.username }} · {{ {'admin':'管理员','operator':'操作员','viewer':'只读'}[user.role] }}</span>
+      <span class="muted">{{ user.username }}</span>
       <a href="/me/password">改密</a>
       <form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn btn-ghost btn-sm" type="submit">登出</button></form>
     </div>
@@ -32,6 +30,6 @@
   {% block content %}{% endblock %}
 </main>
 <footer class="wrap foot muted">frp-console {{ version or '' }} · 文件即真相 · 控制面仅下发与核对，不参与流量转发</footer>
-<script src="/static/app.js?v=2" defer></script>
+<script src="/static/app.js?v=3" defer></script>
 </body>
 </html>

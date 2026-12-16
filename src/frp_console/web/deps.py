@@ -45,30 +45,14 @@ def require_user(request: Request) -> User:
 
 
 def require_page_user(request: Request) -> User:
-    """Page guard that also forces the initial-password change flow."""
-    user = require_user(request)
-    if user.must_change_pwd and request.url.path != "/me/password":
-        raise HTTPException(status_code=302, headers={"Location": "/me/password"})
-    return user
+    """Page guard: any logged-in user (there is only the admin account)."""
+    return require_user(request)
 
 
-def require_role(minimum: str):
-    order = {"viewer": 0, "operator": 1, "admin": 2}
-
-    def guard(user: User = Depends(require_user)) -> User:
-        if order.get(user.role, 0) < order[minimum]:
-            raise HTTPException(status_code=403, detail="权限不足（需要 " + minimum + " 及以上）")
-        return user
-
-    return guard
-
-
-def require_operator(user: User = Depends(require_user)) -> User:
-    return require_role("operator")(user)
-
-
-def require_admin(user: User = Depends(require_user)) -> User:
-    return require_role("admin")(user)
+# Single-account deployment: there are no roles any more. The names stay as
+# aliases so call sites keep their self-documenting intent.
+require_operator = require_user
+require_admin = require_user
 
 
 # ------------------------------------------------------------------ CSRF / flash

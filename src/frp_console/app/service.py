@@ -18,12 +18,10 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..settings import Settings
-from .audit import record
 from .auth import gen_password, hash_password, hash_token, new_token
 from .db import session_scope, write_lock
 from .models import (
     Ack,
-    Audit,
     Client,
     Frps,
     Push,
@@ -46,7 +44,7 @@ class ServiceError(Exception):
 
 # ====================================================================== bootstrap
 def bootstrap(settings: Settings) -> tuple[str, str] | None:
-    """Create dirs + schema; create the initial admin when the user table is empty.
+    """Create dirs + schema; create the fixed admin account when the user table is empty.
     Returns (username, password) only on the very first run."""
     settings.ensure_dirs()
     from .db import init_db, init_engine
@@ -54,11 +52,10 @@ def bootstrap(settings: Settings) -> tuple[str, str] | None:
     init_engine(settings.db_path)
     init_db()
     with write_lock, session_scope() as db:
-        if db.scalar(select(func.count(User.id))) :
+        if db.scalar(select(func.count(User.id))):
             return None
-        username, password = "admin", gen_password(16)
-        db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=True))
-        record(db, "system", "user.create", "user", username, after={"role": "admin"})
+        username, password = "admin", "admin"
+        db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=False))
         return username, password
 
 
@@ -86,24 +83,22 @@ def _get_frps(s, id_or_name) -> Frps:
     return row
 
 
-def frps_create(actor: str, name: str, addr: str, port: int = 7000, token: str = "", notes: str = "") -> Frps:
+def frps_create(actor: str, name: str, addr: str, port: int = 7000, token: str = "", notes: str = "", version: str = "") -> Frps:
     if not name or not addr:
         raise ServiceError("frps 名称与地址必填")
     with write_lock, session_scope() as db:
         if db.scalar(select(Frps).where(Frps.name == name)):
             raise ServiceError(f"frps 名称已存在: {name}")
-        row = Frps(name=name.strip(), addr=addr.strip(), port=int(port or 7000), token=token or "", notes=notes or "")
+        row = Frps(name=name.strip(), addr=addr.strip(), port=int(port or 7000), token=token or "", notes=notes or "", version=(version or "").strip())
         db.add(row)
         db.flush()
-        record(db, actor, "frps.create", "frps", row.id, after={"name": row.name, "addr": row.addr, "port": row.port})
         return row
 
 
 def frps_update(actor: str, id_or_name, *, name: str | None = None, addr: str | None = None, port: int | None = None,
-                token: str | None = None, notes: str | None = None) -> Frps:
+                token: str | None = None, notes: str | None = None, version: str | None = None) -> Frps:
     with write_lock, session_scope() as db:
         row = _get_frps(db, id_or_name)
-        before = {"name": row.name, "addr": row.addr, "port": row.port}
         if name is not None and name != row.name:
             if db.scalar(select(Frps).where(Frps.name == name, Frps.id != row.id)):
                 raise ServiceError(f"frps 名称已存在: {name}")
@@ -116,8 +111,9 @@ def frps_update(actor: str, id_or_name, *, name: str | None = None, addr: str | 
             row.token = token  # empty string keeps the old one
         if notes is not None:
             row.notes = notes
+        if version is not None:
+            row.version = version.strip()
         db.flush()
-        record(db, actor, "frps.update", "frps", row.id, before=before, after={**before, "name": row.name, "addr": row.addr, "port": row.port})
         return row
 
 
@@ -127,7 +123,6 @@ def frps_delete(actor: str, id_or_name) -> None:
         n = db.scalar(select(func.count(Client.id)).where(Client.frps_id == row.id)) or 0
         if n:
             raise ServiceError(f"仍有 {n} 个客户端使用该 frps，请先迁移或删除客户端")
-        record(db, actor, "frps.delete", "frps", row.id, before={"name": row.name})
         db.delete(row)
 
 
@@ -180,7 +175,6 @@ def client_create(actor: str, *, name: str, frps_id: int, grp: str = "default", 
         )
         db.add(row)
         db.flush()
-        record(db, actor, "client.create", "client", row.id, after={"name": row.name, "frps": frps.name, "frp_version": row.frp_version})
         return row, token
 
 
@@ -235,8 +229,6 @@ def client_update(actor: str, id_or_name, **fields) -> Client:
         if "notes" in fields and fields["notes"] is not None:
             row.notes = fields["notes"]
         db.flush()
-        record(db, actor, "client.update", "client", row.id, before=before,
-               after={"name": row.name, "frps_id": row.frps_id, "frp_version": row.frp_version, "os_arch": row.os_arch, "admin_port": row.admin_port})
         return row
 
 
@@ -247,7 +239,6 @@ def client_rotate_token(actor: str, id_or_name) -> str:
         row.token_hash = hash_token(token)
         row.token_hint = token[-4:]
         db.flush()
-        record(db, actor, "client.token_rotate", "client", row.id, after={"hint": row.token_hint})
         return token
 
 
@@ -255,7 +246,6 @@ def client_delete(actor: str, id_or_name) -> None:
     with write_lock, session_scope() as db:
         row = _get_client(db, id_or_name)
         n_t = db.scalar(select(func.count(Tunnel.id)).where(Tunnel.client_id == row.id)) or 0
-        record(db, actor, "client.delete", "client", row.id, before={"name": row.name, "tunnels": n_t})
         db.execute(delete(Ack).where(Ack.client_id == row.id))
         db.execute(delete(Snapshot).where(Snapshot.client_id == row.id))
         db.execute(delete(Push).where(Push.client_id == row.id))
@@ -330,7 +320,6 @@ def tunnel_create(actor: str, client_id: int, **fields) -> Tunnel:
         errors = precheck_tunnels([row])
         if errors:
             raise ServiceError("隧道字段有误", detail="; ".join(errors))
-        record(db, actor, "tunnel.create", "tunnel", row.id, after=tunnel_to_def(row))
         return row
 
 
@@ -350,14 +339,12 @@ def tunnel_update(actor: str, tunnel_id: int, **fields) -> Tunnel:
         if errors:
             raise ServiceError("隧道字段有误", detail="; ".join(errors))
         row.rev = (row.rev or 0) + 1
-        record(db, actor, "tunnel.update", "tunnel", row.id, before=before, after=tunnel_to_def(row))
         return row
 
 
 def tunnel_delete(actor: str, tunnel_id: int) -> None:
     with write_lock, session_scope() as db:
         row = _get_tunnel(db, tunnel_id)
-        record(db, actor, "tunnel.delete", "tunnel", row.id, before=tunnel_to_def(row))
         db.delete(row)
 
 
@@ -370,7 +357,6 @@ def tunnel_set_enabled(actor: str, tunnel_id: int, enabled: bool) -> Tunnel:
             db.flush()
         except IntegrityError as e:
             raise ServiceError(_integrity_message(e, {"enabled": enabled}))
-        record(db, actor, "tunnel.enable" if enabled else "tunnel.disable", "tunnel", row.id, before=before, after=tunnel_to_def(row))
         return row
 
 
@@ -495,7 +481,6 @@ def _publish(db, settings: Settings, client: Client, actor: str, note: str) -> P
         p = Push(client_id=client.id, status="failed", verify_ok=False, error=err, verify_output=output, requested_by=actor)
         db.add(p)
         db.flush()
-        record(db, actor, "push.failed", "client", client.id, snapshot_id=None, result="failed", detail=f"{err}\n{output}"[:4000])
         return PushOutcome(p, None, None)
 
     errors = precheck_client(client.name, client.frp_version, client.admin_port, client.extra_json) + precheck_tunnels(tunnels)
@@ -519,6 +504,7 @@ def _publish(db, settings: Settings, client: Client, actor: str, note: str) -> P
     db.add(snap)
     db.flush()
     _write_snapshot_file(settings, client.name, snap.id, rr.text)
+    _prune_snapshots(db, settings, client.id)
     client.desired_hash = rr.sha256
     client.state = "pending"
     client.state_detail = "等待客户端拉取"
@@ -526,8 +512,6 @@ def _publish(db, settings: Settings, client: Client, actor: str, note: str) -> P
              restart_required=rr.restart_required, requested_by=actor)
     db.add(p)
     db.flush()
-    record(db, actor, "push.publish", "client", client.id, snapshot_id=snap.id,
-           detail=f"rev {snap.rev}, sha {rr.sha256[:12]}, restart_required={rr.restart_required}")
     return PushOutcome(p, snap, ver, rr.text)
 
 
@@ -540,6 +524,26 @@ def _write_snapshot_file(settings: Settings, client_name: str, snap_id: int, tex
         os.chmod(p, 0o600)
     except OSError:
         pass  # the DB copy is authoritative; the file is a convenience
+
+
+def _prune_snapshots(db, settings: Settings, client_id: int) -> None:
+    """Keep only the newest settings.snapshot_keep snapshots per client (fixed-version
+    history for rollback; older ones are dropped together with their files)."""
+    stale = list(db.scalars(
+        select(Snapshot).where(Snapshot.client_id == client_id).order_by(Snapshot.id.desc()).offset(settings.snapshot_keep)
+    ))
+    if not stale:
+        return
+    client = db.get(Client, client_id)
+    for row in stale:
+        # detach pushes that still point at this snapshot so the FK survives
+        db.execute(update(Push).where(Push.snapshot_id == row.id).values(snapshot_id=None))
+        db.delete(row)
+        if client is not None:
+            try:
+                (settings.snaps_dir / client.name / f"{row.id:06d}.toml").unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def push_publish(settings: Settings, actor: str, client_id: int, note: str = "") -> PushOutcome:
@@ -572,8 +576,6 @@ def rollback(settings: Settings, actor: str, client_id: int, snapshot_id: int, n
             client.tunnels  # reload before render/publish
         except IntegrityError as e:
             raise ServiceError("回滚失败：快照中的隧道与当前 frps 上其他隧道冲突（" + _integrity_message(e, {}) + "）")
-        record(db, actor, "rollback", "client", client.id, before=before, after=defs, snapshot_id=snap.id,
-               detail=f"回滚到快照 #{snap.id} (rev {snap.rev})")
         return _publish(db, settings, client, actor, note or f"回滚到快照 #{snap.id}（rev {snap.rev}）")
 
 
@@ -707,13 +709,8 @@ def ingest_report(
                 latest_push.status = "applied"
                 latest_push.applied_at = now
 
-        # out-of-band modification detected by the agent (file hash changed between runs, not by us)
-        if repaired and prev_hash and prev_hash != last_applied and prev_hash != c.desired_hash:
-            record(db, f"agent:{c.name}", "agent.drift_repaired", "client", c.id,
-                   detail=f"检测到 frpc.toml 被外部修改（{prev_hash[:12]}），已恢复为期望配置")
-        # audit failures only when the message changes, so a 30s loop does not flood the log
-        if error and error != c.state_detail:
-            record(db, f"agent:{c.name}", "agent.report_failed", "client", c.id, result="failed", detail=error)
+        # out-of-band modification and report failures were previously audited here;
+        # audit trail removed — state_detail already carries the error surface.
         c.state = state
         c.state_detail = detail
         db.flush()
@@ -777,60 +774,9 @@ def proxies_not_running(status_json: str, snapshot: Snapshot | None) -> list[str
     return bad
 
 
-# ====================================================================== users
-def user_list() -> list[User]:
-    with session_scope() as s:
-        return list(s.scalars(select(User).order_by(User.id)))
-
-
-def user_count() -> int:
-    with session_scope() as s:
-        return int(s.scalar(select(func.count(User.id))) or 0)
-
-
-def user_create(actor: str, username: str, password: str, role: str, must_change: bool = True) -> User:
-    if not username or not password:
-        raise ServiceError("用户名与密码必填")
-    if role not in ("admin", "operator", "viewer"):
-        raise ServiceError("角色必须是 admin / operator / viewer")
-    if len(password) < 8:
-        raise ServiceError("密码至少 8 位")
-    with write_lock, session_scope() as db:
-        if db.scalar(select(User).where(User.username == username)):
-            raise ServiceError(f"用户已存在: {username}")
-        row = User(username=username.strip(), password_hash=hash_password(password), role=role, must_change_pwd=bool(must_change))
-        db.add(row)
-        db.flush()
-        record(db, actor, "user.create", "user", row.id, after={"username": row.username, "role": role})
-        return row
-
-
-def user_update(actor: str, user_id: int, *, role: str | None = None, disabled: bool | None = None, username: str | None = None) -> User:
-    with write_lock, session_scope() as db:
-        row = db.get(User, user_id)
-        if row is None:
-            raise ServiceError("用户不存在", code=404)
-        before = {"username": row.username, "role": row.role, "disabled": row.disabled}
-        if role is not None:
-            if role not in ("admin", "operator", "viewer"):
-                raise ServiceError("角色必须是 admin / operator / viewer")
-            row.role = role
-        if disabled is not None:
-            row.disabled = bool(disabled)
-        if username:
-            row.username = username.strip()
-        db.flush()
-        record(db, actor, "user.update", "user", row.id, before=before, after={**before, "role": row.role, "disabled": row.disabled})
-        return row
-
-
-def user_set_password(actor: str, user_id: int, password: str, must_change: bool = False) -> str:
-    """Set a user password. Empty password -> generate a random one.
-
-    Returns the effective plaintext password (for one-time display by admin UI).
-    """
-    if not password:
-        password = gen_password(16)
+# ====================================================================== account
+def user_set_password(actor: str, user_id: int, password: str) -> str:
+    """Change a password (self-service; there is only the admin account)."""
     if len(password) < 8:
         raise ServiceError("密码至少 8 位", code=400)
     with write_lock, session_scope() as db:
@@ -838,20 +784,8 @@ def user_set_password(actor: str, user_id: int, password: str, must_change: bool
         if row is None:
             raise ServiceError("用户不存在", code=404)
         row.password_hash = hash_password(password)
-        row.must_change_pwd = bool(must_change)
-        record(db, actor, "user.password", "user", row.id, after={"must_change": bool(must_change)})
+        row.must_change_pwd = False
         return password
-
-
-def user_delete(actor: str, user_id: int) -> None:
-    with write_lock, session_scope() as db:
-        row = db.get(User, user_id)
-        if row is None:
-            raise ServiceError("用户不存在", code=404)
-        if row.username == "admin" and (db.scalar(select(func.count(User.id))) or 0) <= 1:
-            raise ServiceError("不能删除唯一的管理员")
-        record(db, actor, "user.delete", "user", row.id, before={"username": row.username})
-        db.delete(row)
 
 
 def user_authenticate(username: str, password: str) -> User | None:
@@ -867,28 +801,6 @@ def hash_password_ok(password: str, stored: str) -> bool:
     from .auth import verify_password
 
     return verify_password(password, stored)
-
-
-def audit_list(actor: str = "", action: str = "", q: str = "", limit: int = 200) -> list[Audit]:
-    with session_scope() as s:
-        stmt = select(Audit).order_by(Audit.id.desc()).limit(limit)
-        if actor:
-            stmt = stmt.where(Audit.actor == actor)
-        if action:
-            stmt = stmt.where(Audit.action == action)
-        if q:
-            stmt = stmt.where(Audit.object_id.contains(q) | Audit.detail.contains(q) | Audit.object_type.contains(q))
-        return list(s.scalars(stmt))
-
-
-def audit_actors() -> list[str]:
-    with session_scope() as s:
-        return list(s.scalars(select(Audit.actor).distinct().order_by(Audit.actor)))
-
-
-def audit_actions() -> list[str]:
-    with session_scope() as s:
-        return list(s.scalars(select(Audit.action).distinct().order_by(Audit.action)))
 
 
 # ====================================================================== doctor

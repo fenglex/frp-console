@@ -82,14 +82,8 @@ FRP_CONSOLE_OFFLINE_AFTER=90
 EOF
 chmod 600 "$INSTALL_DIR/console.env"
 
-log "初始化数据库（已存在则只补缺）"
-INIT_OUT=$(set +e; "$CLI" init --yes 2>&1)
-echo "$INIT_OUT"
-echo "$INIT_OUT" | grep -q "初始密码" && {
-  echo "$INIT_OUT" | grep "初始密码" > "$INSTALL_DIR/initial_admin_password.txt"
-  chmod 600 "$INSTALL_DIR/initial_admin_password.txt"
-  echo "    （初始密码已存到 $INSTALL_DIR/initial_admin_password.txt，首次登录修改后请删除该文件）"
-}
+log "初始化数据库（已存在则只补缺；首次启动默认账号 admin/admin）"
+set +e; "$CLI" init --yes 2>&1
 
 log "写 systemd 服务"
 cat > /etc/systemd/system/frp-console.service <<EOF
@@ -141,7 +135,7 @@ cat <<EOF
  frp-console 已启动
   地址：     $PUBLIC_URL  （面板：$PUBLIC_URL/ ）
   管理端口： $PORT（healthz: /healthz，agent API: /api/v1/agent/*）
-  管理员：   admin，初始密码见上方输出 / $INSTALL_DIR/initial_admin_password.txt
+  管理员：   admin / admin（首次登录后请立即修改密码）
   数据目录： $DATA_DIR（SQLite + 快照 + frp 发行包缓存）
   服务管理： systemctl {status,restart} frp-console
 ------------------------------------------------------------------------------

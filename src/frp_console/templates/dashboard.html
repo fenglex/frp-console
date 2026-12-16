@@ -13,39 +13,22 @@
   <div class="card-head"><h2>客户端</h2><a class="btn btn-sm" href="/clients">全部</a></div>
   {% if views %}
   <table>
-    <tr><th>名称</th><th>分组</th><th>frps</th><th>状态</th><th>详情</th><th>最近心跳</th></tr>
+    <tr><th>名称</th><th>分组</th><th>frps</th><th>frpc 版本</th><th>状态</th><th>详情</th><th>最近心跳</th></tr>
     {% for v in views[:12] %}
     <tr>
       <td><a href="/clients/{{ v.client.id }}">{{ v.client.name }}</a></td>
       <td>{{ v.client.grp }}</td>
-      <td>{{ v.frps.name if v.frps else '—' }}</td>
+      <td>{{ v.frps.name if v.frps else '—' }}{% if v.frps and v.frps.version %} <span class="muted mono">v{{ v.frps.version }}</span>{% endif %}</td>
+      <td class="mono">{{ v.client.agent_version or v.client.frp_version or '—' }}</td>
       <td>{{ m.badge(v.state_label()) }}</td>
       <td class="muted">{{ v.state_detail or '' }}</td>
       <td>{{ m.ts(v.client.last_seen) }}</td>
     </tr>
     {% endfor %}
-    {% if views|length > 12 %}<tr><td colspan="6" class="muted">… 共 {{ views|length }} 台，见客户端列表</td></tr>{% endif %}
+    {% if views|length > 12 %}<tr><td colspan="7" class="muted">… 共 {{ views|length }} 台，见客户端列表</td></tr>{% endif %}
   </table>
   {% else %}
   <p class="muted">还没有客户端。先到 <a href="/frps">frps 实例</a> 添加服务器，再<a href="/clients/new">新建客户端</a>。</p>
   {% endif %}
-</div>
-<div class="card">
-  <div class="card-head"><h2>最近变更</h2><a class="btn btn-sm" href="/changes">全部</a></div>
-  {% if recent %}
-  <table>
-    <tr><th>#</th><th>客户端</th><th>状态</th><th>说明</th><th>操作人</th><th>时间</th></tr>
-    {% for p in recent %}
-    <tr>
-      <td><a href="/changes/{{ p.id }}">{{ p.id }}</a></td>
-      <td>{{ client_map[p.client_id].name if p.client_id in client_map else p.client_id }}</td>
-      <td>{{ m.push_status(p.status) }}</td>
-      <td class="muted">{{ p.note or '' }}</td>
-      <td>{{ p.actor }}</td>
-      <td>{{ m.ts(p.created_at) }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% else %}<p class="muted">还没有下发记录。</p>{% endif %}
 </div>
 {% endblock %}

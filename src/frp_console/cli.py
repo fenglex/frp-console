@@ -16,10 +16,8 @@ from .settings import Settings, load_settings
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="frp-console 控制台 CLI")
 frps_app = typer.Typer(help="管理 frps 实例")
 client_app = typer.Typer(help="管理客户端与隧道")
-user_app = typer.Typer(help="管理控制台用户")
 app.add_typer(frps_app, name="frps")
 app.add_typer(client_app, name="client")
-app.add_typer(user_app, name="user")
 
 
 def _init_db() -> None:
@@ -70,17 +68,13 @@ def init(
     """初始化服务端：建库、导入内置 frp 发行包、创建管理员。"""
     settings = load_settings()
     if data_dir:
-        settings.data_dir = str(data_dir)
-        settings.db_path = str(Path(settings.data_dir) / "frp_console.db")
-        settings.snapshot_dir = str(Path(settings.data_dir) / "snapshots")
-        settings.publish_dir = str(Path(settings.data_dir) / "publish")
+        settings.data_dir = Path(data_dir)  # db/snaps/bin paths all derive from data_dir
     if not yes and settings.db_path.exists():
         typer.confirm(f"数据库已存在（{settings.db_path}），继续初始化（只补缺，不覆盖）？", abort=True)
     result = service.bootstrap(settings)
     typer.secho("数据库已就绪。", fg=typer.colors.GREEN)
     if result:
-        typer.secho(f"管理员账号：{result[0]}", fg=typer.colors.YELLOW, bold=True)
-        typer.secho(f"初始密码　：{result[1]}（只显示一次，登录后必须修改）", fg=typer.colors.YELLOW, bold=True)
+        typer.secho(f"管理员账号：{result[0]} / {result[1]}（请登录后立即修改密码）", fg=typer.colors.YELLOW, bold=True)
     frps_rows = service.frps_list()
     if frps_rows:
         typer.echo(f"已导入 frp 发行包：{', '.join(sorted({r.frp_version for r in frps_rows}))}")
@@ -114,7 +108,7 @@ def frps_list_cmd() -> None:
         typer.echo("（无）")
         return
     for f in rows:
-        typer.echo(f"{f.id:<4} {f.name:<16} {f.addr}:{f.port}  token…{f.token_hint or '-'}  clients={len(f.clients)}  {f.notes or ''}")
+        typer.echo(f"{f.id:<4} {f.name:<16} {f.addr}:{f.port}  frps_ver={f.version or '-'}  token…{f.token_hint or '-'}  clients={len(f.clients)}  {f.notes or ''}")
 
 
 @frps_app.command("add")
@@ -124,10 +118,11 @@ def frps_add(
     port: int = typer.Option(7000, help="bindPort"),
     token: str = typer.Option("", help="token（留空随机生成）"),
     notes: str = typer.Option(""),
+    version: str = typer.Option("", help="frps 版本，如 0.72.1"),
 ) -> None:
     """添加 frps 实例。"""
     try:
-        f = service.frps_create(_actor(), name=name, addr=addr, port=port, token=token, notes=notes)
+        f = service.frps_create(_actor(), name=name, addr=addr, port=port, token=token, notes=notes, version=version)
     except ServiceError as e:
         raise typer.Exit(_err(e))
     typer.secho(f"已添加 frps {f.name}（id={f.id}）", fg=typer.colors.GREEN)
@@ -150,9 +145,10 @@ def frps_update_cmd(
     target: str = typer.Argument(..., help="id 或名称"),
     name: str = typer.Option(None), addr: str = typer.Option(None), port: int = typer.Option(None),
     token: str = typer.Option(None), notes: str = typer.Option(None),
+    version: str = typer.Option(None, help="frps 版本，如 0.72.1"),
 ) -> None:
     try:
-        service.frps_update(_actor(), target, name=name, addr=addr, port=port, token=token, notes=notes)
+        service.frps_update(_actor(), target, name=name, addr=addr, port=port, token=token, notes=notes, version=version)
     except ServiceError as e:
         raise typer.Exit(_err(e))
     typer.secho("已更新", fg=typer.colors.GREEN)
@@ -446,41 +442,6 @@ def doctor(target: str = typer.Argument(None)) -> None:
     if bad:
         raise typer.Exit(1)
     typer.secho("doctor：无 error 级问题。", fg=typer.colors.GREEN)
-
-
-# ---------------------------------------------------------------------- user
-@user_app.command("create")
-def user_create_cmd(
-    username: str = typer.Argument(...),
-    role: str = typer.Option("viewer", help="admin/operator/viewer"),
-    password: str = typer.Option("", help="留空自动生成"),
-) -> None:
-    from .app.auth import gen_password
-
-    pwd = password or gen_password(16)
-    try:
-        service.user_create(_actor(), username, pwd, role, must_change=True)
-    except ServiceError as e:
-        raise typer.Exit(_err(e))
-    typer.secho(f"用户 {username}（{role}）已创建。初始密码（只显示一次）：{pwd}", fg=typer.colors.YELLOW)
-
-
-@user_app.command("reset-password")
-def user_reset_cmd(username: str = typer.Argument(...), password: str = typer.Option("")) -> None:
-    rows = service.user_list()
-    found = next((u for u in rows if u.username == username), None)
-    if not found:
-        typer.secho(f"用户不存在：{username}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(3)
-    pwd = service.user_set_password(_actor(), found.id, password, must_change=True)
-    typer.secho(f"新密码（只显示一次）：{pwd}", fg=typer.colors.YELLOW)
-
-
-@user_app.command("list")
-def user_list_cmd() -> None:
-    for u in service.user_list():
-        flag = " [停用]" if u.disabled else ""
-        typer.echo(f"{u.id:<4} {u.username:<16} {u.role:<9} must_change={'Y' if u.must_change_pwd else '-'}{flag}")
 
 
 @app.command("import")

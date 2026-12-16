@@ -56,7 +56,7 @@ def session_factory() -> sessionmaker[Session]:
 
 
 def init_db() -> None:
-    """Create tables and stamp the schema version (migration hook for future versions)."""
+    """Create tables, stamp the schema version, and run stepwise migrations."""
     eng = get_engine()
     Base.metadata.create_all(eng)
     with eng.begin() as conn:
@@ -67,6 +67,30 @@ def init_db() -> None:
             raise RuntimeError(
                 f"database schema version {current} is newer than this program supports ({SCHEMA_VERSION})"
             )
+        elif current < SCHEMA_VERSION:
+            _migrate(conn, current)
+            conn.execute(text(f"PRAGMA user_version = {SCHEMA_VERSION}"))
+
+
+def _migrate(conn, from_version: int) -> None:
+    """Stepwise migrations for existing databases."""
+    if from_version < 2:
+        # v2: single admin account (admin/admin), no audit trail, frps.version column.
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
+        if cols and "version" not in cols:
+            conn.execute(text("ALTER TABLE frps ADD COLUMN version TEXT NOT NULL DEFAULT ''"))
+        conn.execute(text("DROP TABLE IF EXISTS audit"))
+        conn.execute(text("DELETE FROM \"user\" WHERE username <> 'admin'"))
+        conn.execute(text(
+            "UPDATE \"user\" SET role='admin', disabled=0, must_change_pwd=0, "
+            "password_hash=:h WHERE username='admin'"
+        ), {"h": _admin_default_hash()})
+
+
+def _admin_default_hash() -> str:
+    from .auth import hash_password
+
+    return hash_password("admin")
 
 
 @contextmanager

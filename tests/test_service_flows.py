@@ -160,14 +160,65 @@ def test_client_name_unique_and_token_hint(setup):
     assert service.client_get(client.id).token_hint and token not in service.client_get(client.id).token_hint
 
 
-def test_user_roles_and_password_hashing(env):
-    from frp_console.app.service import user_create
+def test_password_hashing(env):
+    from frp_console.app.auth import hash_password, verify_password
 
-    u = user_create("admin", "alice", "SecretPass1!", role="operator")
-    assert u.must_change_pwd
-    from frp_console.app.auth import verify_password
+    h = hash_password("SecretPass1!")
+    assert verify_password("SecretPass1!", h)
+    assert not verify_password("wrong", h)
 
-    assert verify_password("SecretPass1!", u.password_hash)
-    assert not verify_password("wrong", u.password_hash)
-    with pytest.raises(ServiceError):
-        user_create("admin", "bob", "SecretPass1!", role="hacker")
+
+def test_snapshot_pruning_keeps_recent(setup, monkeypatch):
+    """发布只保留最近 snapshot_keep 个快照，旧快照连同文件一起删除。"""
+    service, client, token = setup
+    from frp_console.settings import load_settings
+
+    s = load_settings()
+    monkeypatch.setattr(s, "snapshot_keep", 3)
+    for i in range(5):
+        service.tunnel_create("tester", client_id=client.id, name=f"t{i}", kind="proxy", type="tcp",
+                              local_ip="127.0.0.1", local_port=8100 + i, remote_port=9100 + i)
+        service.push_publish(s, "tester", client.id, note=f"rev{i}")
+    snaps = service.snapshot_list(client.id)
+    assert len(snaps) == 3
+    files = sorted((s.snaps_dir / client.name).glob("*.toml"))
+    assert {p.stem for p in files} == {f"{x.id:06d}" for x in snaps}
+
+
+def test_v1_to_v2_migration(env, monkeypatch):
+    """v1 旧库升级：加 frps.version、删 audit、只留 admin 且密码重置为 admin。"""
+    from sqlalchemy import create_engine, text
+
+    from frp_console.app import db
+
+    db_path = env.db_path
+    eng = create_engine(f"sqlite:///{db_path}")
+    with eng.begin() as conn:
+        # simulate a v1 database: no frps.version, an audit table, two users
+        conn.execute(text("DROP TABLE IF EXISTS audit"))
+        conn.execute(text("CREATE TABLE audit (id INTEGER PRIMARY KEY)"))
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
+        if "version" in cols:
+            conn.execute(text("ALTER TABLE frps DROP COLUMN version"))  # sqlite >= 3.35
+        conn.execute(text("DELETE FROM \"user\""))
+        conn.execute(text(
+            "INSERT INTO \"user\"(username, password_hash, role, must_change_pwd, disabled, created_at) "
+            "VALUES ('admin','oldhash','admin',1,0,'2026-01-01 00:00:00'), "
+            "('bob','x','viewer',0,0,'2026-01-01 00:00:00')"
+        ))
+        conn.execute(text("PRAGMA user_version = 1"))
+
+    db.init_db()  # runs the v1->v2 migration
+
+    eng2 = create_engine(f"sqlite:///{db_path}")
+    with eng2.begin() as conn:
+        assert conn.execute(text("PRAGMA user_version")).scalar() == 2
+        assert "version" in [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
+        tables = [r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))]
+        assert "audit" not in tables
+        users = conn.execute(text("SELECT username, role, must_change_pwd FROM \"user\"")).all()
+        assert users == [("admin", "admin", 0)]
+    from frp_console.app.service import user_authenticate
+
+    assert user_authenticate("admin", "admin") is not None
+    assert user_authenticate("bob", "x") is None

@@ -4,4 +4,4 @@
 {% macro push_status(s) -%}
 <span class="badge badge-push-{{ s }}">{{ {'pending':'待应用','applied':'已应用','failed':'失败'}[s] }}</span>
 {%- endmacro %}
-{% macro ts(dt) -%}{% if dt %}<span class="ts" data-ts="{{ dt.isoformat() }}Z">{{ dt.strftime('%m-%d %H:%M') }}</span>{% else %}<span class="muted">—</span>{% endif %}{%- endmacro %}
+{% macro ts(dt) -%}{% if dt %}<span class="ts" data-ts="{{ dt.isoformat() }}Z">{{ dt.strftime('%Y-%m-%d %H:%M:%S') }}</span>{% else %}<span class="muted">—</span>{% endif %}{%- endmacro %}

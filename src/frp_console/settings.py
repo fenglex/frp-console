@@ -53,6 +53,8 @@ class Settings:
     login_lock_seconds: int = 600
     # Keep at most this many ack rows per client.
     ack_keep: int = 60
+    # Keep at most this many config snapshots per client (rollback history).
+    snapshot_keep: int = 10
 
     @property
     def db_path(self) -> Path:
@@ -94,4 +96,5 @@ def load_settings(data_dir: Path | str | None = None) -> Settings:
         github_api=os.environ.get("FRP_CONSOLE_GITHUB_API", "https://api.github.com").rstrip("/"),
         login_max_failures=_env_int("FRP_CONSOLE_LOGIN_MAX_FAILURES", 5),
         login_lock_seconds=_env_int("FRP_CONSOLE_LOGIN_LOCK_SECONDS", 600),
+        snapshot_keep=_env_int("FRP_CONSOLE_SNAPSHOT_KEEP", 10),
     )

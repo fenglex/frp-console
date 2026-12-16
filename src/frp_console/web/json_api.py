@@ -197,16 +197,6 @@ def api_snapshot(snapshot_id: int, user: User = Depends(get_user)):
             "created_by": s.created_by, "created_at": s.created_at.isoformat(sep=" "), "note": s.note}
 
 
-@router.get("/changes")
-def api_changes(client_id: int | None = None, user: User = Depends(get_user)):
-    return [
-        {"id": p.id, "client_id": p.client_id, "snapshot_id": p.snapshot_id, "status": p.status,
-         "verify_ok": p.verify_ok, "error": p.error, "requested_by": p.requested_by,
-         "at": p.at.isoformat(sep=" "), "applied_at": p.applied_at.isoformat(sep=" ") if p.applied_at else None}
-        for p in service.push_list(client_id)
-    ]
-
-
 # ------------------------------------------------------------------ frps
 class FrpsIn(BaseModel):
     name: str
@@ -214,11 +204,12 @@ class FrpsIn(BaseModel):
     port: int = 7000
     token: str = ""
     notes: str = ""
+    version: str = ""
 
 
 @router.get("/frps")
 def api_frps(user: User = Depends(get_user)):
-    return [{"id": f.id, "name": f.name, "addr": f.addr, "port": f.port, "notes": f.notes, "clients": len(f.clients)} for f in service.frps_list()]
+    return [{"id": f.id, "name": f.name, "addr": f.addr, "port": f.port, "notes": f.notes, "version": f.version, "clients": len(f.clients)} for f in service.frps_list()]
 
 
 @router.post("/frps")
