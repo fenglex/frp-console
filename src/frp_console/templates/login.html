@@ -4,7 +4,6 @@
 <div class="login-box">
   <h1>frp-console</h1>
   <p class="muted">frp 隧道控制台</p>
-  <p class="muted small">首次启动默认账号：admin / admin（登录后请修改密码）</p>
   {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -12,5 +11,6 @@
     <label>密码 <input name="password" type="password" autocomplete="current-password" required></label>
     <button class="btn btn-primary btn-block" type="submit">登录</button>
   </form>
+  <p class="muted small login-hint">首次启动默认账号：admin / admin（登录后请修改密码）</p>
 </div>
 {% endblock %}
