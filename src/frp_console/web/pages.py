@@ -223,7 +223,7 @@ def client_detail(request: Request, client_id: int, user: User = Depends(require
     view = service.client_view(settings, client_id)
     pushes = service.push_list(client_id, limit=10)
     acks = service.acks_for(client_id, limit=8)
-    snaps = service.snapshot_list(client_id, limit=10)
+    snaps = service.snapshot_list(client_id, limit=6)
     return _render(request, user, "clients/detail.html", view=view, v=view, pushes=pushes, acks=acks,
                    snaps=snaps, active="clients")
 
