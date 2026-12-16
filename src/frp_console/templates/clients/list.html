@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}客户端 · frp-console{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="card-head">
+    <h2>客户端（{{ views|length }}）</h2>
+    <div class="filters">
+      <form method="get" action="/clients" class="inline">
+        <select name="state">
+          <option value="">全部状态</option>
+          {% for s,lab in [('ok','正常'),('pending','待拉取'),('drift','漂移'),('failed','失败'),('offline','离线')] %}
+          <option value="{{ s }}" {{ 'selected' if f_state == s }}>{{ lab }}</option>
+          {% endfor %}
+        </select>
+        <select name="grp">
+          <option value="">全部分组</option>
+          {% for g in grps %}<option value="{{ g }}" {{ 'selected' if f_grp == g }}>{{ g }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm" type="submit">筛选</button>
+      </form>
+      <a class="btn btn-primary btn-sm" href="/clients/new">+ 新建客户端</a>
+    </div>
+  </div>
+  {% if views %}
+  <table class="rowlist">
+    <tr><th>名称</th><th>分组</th><th>frps</th><th>frp 版本</th><th>状态</th><th>详情</th><th>隧道</th><th>期望哈希</th><th>心跳</th></tr>
+    {% for v in views %}
+    <tr>
+      <td><a href="/clients/{{ v.client.id }}">{{ v.client.name }}</a></td>
+      <td>{{ v.client.grp }}</td>
+      <td>{{ v.frps.name if v.frps else '—' }}</td>
+      <td>v{{ v.client.frp_version }}</td>
+      <td>{{ m.badge(v.state_label()) }}</td>
+      <td class="muted detail-cell">{{ v.state_detail or '' }}</td>
+      <td>{{ v.tunnels|length }}</td>
+      <td><code class="mono">{{ v.client.desired_hash[:8] if v.client.desired_hash else '—' }}</code></td>
+      <td>{{ m.ts(v.client.last_seen) }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">没有匹配的客户端。</p>{% endif %}
+</div>
+{% endblock %}

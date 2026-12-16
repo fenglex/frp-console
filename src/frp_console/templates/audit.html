@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}审计 · frp-console{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="card-head">
+    <h2>审计日志</h2>
+    <form method="get" action="/audit" class="filters">
+      <select name="actor"><option value="">全部操作人</option>
+        {% for a in actors %}<option value="{{ a }}" {{ 'selected' if f_actor == a }}>{{ a }}</option>{% endfor %}</select>
+      <select name="action"><option value="">全部动作</option>
+        {% for a in actions %}<option value="{{ a }}" {{ 'selected' if f_action == a }}>{{ a }}</option>{% endfor %}</select>
+      <input name="q" placeholder="搜索详情…" value="{{ f_q }}">
+      <button class="btn btn-sm" type="submit">筛选</button>
+    </form>
+  </div>
+  <table>
+    <tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td>{{ m.ts(r.created_at) }}</td>
+      <td>{{ r.actor }}</td>
+      <td><code class="mono">{{ r.action }}</code></td>
+      <td class="muted">{{ r.object_type }}{% if r.object_id %} #{{ r.object_id }}{% endif %}</td>
+      <td>{% if r.result == 'ok' %}<span class="badge badge-ok">ok</span>{% else %}<span class="badge badge-failed">{{ r.result }}</span>{% endif %}</td>
+      <td class="mono small detail-cell">{% if r.detail %}{{ r.detail }}{% elif r.after %}<code class="mono">{{ r.after }}</code>{% else %}—{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted">暂无记录</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

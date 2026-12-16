@@ -1,0 +1,34 @@
+{% import "_macros.html" as m %}
+<div class="card">
+  <h2>运行状态 <span class="muted small">（每 8 秒自动刷新）</span></h2>
+  <div class="grid2">
+    <table class="kv">
+      <tr><th>期望配置哈希</th><td><code class="mono">{{ v.client.desired_hash or '—' }}</code></td></tr>
+      <tr><th>客户端应用哈希</th><td><code class="mono">{{ v.client.applied_hash or '—' }}</code></td></tr>
+      <tr><th>状态详情</th><td>{{ v.state_detail or '—' }}</td></tr>
+    </table>
+    <table class="kv">
+      <tr><th>agent 汇报版本</th><td>{{ v.client.agent_version or '—' }}</td></tr>
+      <tr><th>最近心跳</th><td>{{ m.ts(v.client.last_seen) }}</td></tr>
+      <tr><th>最近应用</th><td>{{ m.ts(v.client.last_applied_at) }}</td></tr>
+    </table>
+  </div>
+  {% if v.proxies %}
+  <table>
+    <tr><th>代理</th><th>类型</th><th>状态</th><th>错误</th><th>本地</th><th>远端</th></tr>
+    {% for p in v.proxies %}
+    <tr>
+      <td><code class="mono">{{ p.name }}</code></td><td>{{ p.type }}</td>
+      <td><span class="badge {{ 'badge-ok' if p.status == 'running' else 'badge-failed' }}">{{ p.status }}</span></td>
+      <td class="muted">{{ p.err or '' }}</td>
+      <td class="mono">{{ p.local_addr }}</td><td class="mono">{{ p.remote_addr }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted small">暂无 frpc 上报的代理状态（可能尚未接入或刚启动）。</p>{% endif %}
+  {% if acks %}
+  <div class="small muted" style="margin-top:8px">最近回执：
+    {% for a in acks %}{{ m.ts(a.created_at) }} applied={{ a.applied_hash[:8] if a.applied_hash }}{% if a.error %} err={{ a.error[:60] }}{% endif %}{{ ' · ' if not loop.last }}{% endfor %}
+  </div>
+  {% endif %}
+</div>

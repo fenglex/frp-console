@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ v.client.name }} · frp-console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h2>{{ v.client.name }} <span class="muted">· {{ v.client.grp }} · {{ v.frps.name if v.frps }} · frpc v{{ v.client.frp_version }}/{{ v.client.os_arch }}</span> {{ m.badge(v.state_label()) }}</h2>
+  <div class="actions">
+    {% if user.role in ('admin','operator') %}
+    <form method="post" action="/clients/{{ v.client.id }}/push" class="inline">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button class="btn btn-primary" type="submit" data-confirm="确认向 {{ v.client.name }} 下发最新配置？">下发配置</button>
+    </form>
+    <form method="post" action="/clients/{{ v.client.id }}/verify" class="inline">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button class="btn" type="submit" data-confirm="对当前期望配置做一次校验（不改动任何状态）？">校验</button>
+    </form>
+    <a class="btn" href="/clients/{{ v.client.id }}/edit">编辑</a>
+    <form method="post" action="/clients/{{ v.client.id }}/delete" class="inline">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button class="btn btn-danger" type="submit" data-confirm="彻底删除客户端 {{ v.client.name }} 及其隧道、快照与下发记录？此操作不可恢复。" data-note="1">删除</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div id="live" {% if user %}data-poll="/clients/{{ v.client.id }}/panel" data-interval="8000"{% endif %}>
+{% include "clients/panel.html" %}
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>隧道（{{ v.tunnels|length }}）</h2>
+    {% if user.role in ('admin','operator') %}<a class="btn btn-primary btn-sm" href="/clients/{{ v.client.id }}/tunnels/new">+ 新建隧道</a>{% endif %}
+  </div>
+  {% if v.tunnels %}
+  <table class="rowlist">
+    <tr><th>名称</th><th>类型</th><th>方向</th><th>本地</th><th>远端/域名</th><th>状态</th><th>运行详情</th><th></th></tr>
+    {% for t in v.tunnels %}
+    <tr>
+      <td><code class="mono">{{ t.name }}</code>{% if t.notes %}<div class="muted small">{{ t.notes }}</div>{% endif %}</td>
+      <td>{{ t.type }}</td>
+      <td>{{ '访问端' if t.kind == 'visitor' else '代理' }}</td>
+      <td class="mono">{{ t.local_ip }}:{{ t.local_port if t.local_port else '—' }}</td>
+      <td class="mono">
+        {% if t.type in ('tcp','udp') %}{{ t.remote_port }}
+        {% elif t.type in ('http','https') %}{{ t.custom_domains or t.subdomain }}
+        {% elif t.type == 'tcpmux' %}{{ t.custom_domains or t.subdomain }}
+        {% elif t.kind == 'visitor' %}→ {{ t.server_name }} @{{ t.bind_addr }}:{{ t.bind_port }}
+        {% else %}—{% endif %}
+      </td>
+      <td>{% if not t.enabled %}<span class="badge badge-off">停用</span>{% else %}<span class="badge badge-on">启用</span>{% endif %}</td>
+      <td class="muted detail-cell">
+        {% for p in v.proxies if p.name == t.name %}{{ p.status }}{% if p.err %}（{{ p.err }}）{% endif %}{% endfor %}
+      </td>
+      <td class="row-actions">
+        {% if user.role in ('admin','operator') %}
+        <a class="btn btn-sm" href="/tunnels/{{ t.id }}/edit">编辑</a>
+        <form method="post" action="/clients/{{ v.client.id }}/tunnels/{{ t.id }}/toggle" class="inline">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <input type="hidden" name="enable" value="{{ '0' if t.enabled else '1' }}">
+          <button class="btn btn-sm" type="submit" data-confirm="{{ '停用隧道 ' + t.name + '？（下发后客户端会禁用它）' if t.enabled else '启用隧道 ' + t.name + '？（下发后生效）' }}">{{ '停用' if t.enabled else '启用' }}</button>
+        </form>
+        <form method="post" action="/clients/{{ v.client.id }}/tunnels/{{ t.id }}/delete" class="inline">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <button class="btn btn-sm btn-danger" type="submit" data-confirm="删除隧道 {{ t.name }}？（下发后客户端将移除它）" data-note="1">删除</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">还没有隧道，点右上角新建。</p>{% endif %}
+</div>
+
+{% if user.role in ('admin','operator') %}
+<div class="card">
+  <h2>回滚到历史版本</h2>
+  <form method="post" action="/clients/{{ v.client.id }}/rollback" class="inline-row">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <select name="snapshot_id" required>
+      <option value="">选择快照…</option>
+      {% for s in snaps %}<option value="{{ s.id }}">#{{ s.id }} · {{ s.created_at.strftime('%m-%d %H:%M') }} · {{ s.actor }}{% if s.note %} · {{ s.note[:30] }}{% endif %}</option>{% endfor %}
+    </select>
+    <input name="note" placeholder="回滚原因（写入审计）">
+    <button class="btn" type="submit" data-confirm="回滚会恢复所选版本的隧道定义并立即重新下发，确认？">回滚</button>
+  </form>
+  <div class="muted small">快照只保存配置与当时的隧道定义；回滚=恢复定义+重新走一遍渲染→校验→下发。</div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-head"><h2>历史下发</h2><a class="btn btn-sm" href="/changes">全部变更</a></div>
+  {% include "clients/history_table.html" %}
+</div>
+{% endblock %}

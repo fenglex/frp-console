@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}变更 · frp-console{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="card-head"><h2>变更历史（{{ pushes|length }}）</h2>
+    <span class="muted small">每次下发一条记录；失败的下发不会改动客户端期望配置。</span></div>
+  <table>
+    <tr><th>#</th><th>客户端</th><th>状态</th><th>说明</th><th>快照</th><th>操作人</th><th>时间</th></tr>
+    {% for p in pushes %}
+    <tr>
+      <td><a href="/changes/{{ p.id }}">{{ p.id }}</a></td>
+      <td>{{ client_map[p.client_id].name if p.client_id in client_map else p.client_id }}</td>
+      <td>{{ m.push_status(p.status) }}</td>
+      <td class="muted">{{ p.note or '' }}</td>
+      <td>{% if p.snapshot_id %}<a href="/snapshots/{{ p.snapshot_id }}">#{{ p.snapshot_id }}</a>{% else %}—{% endif %}</td>
+      <td>{{ p.actor }}</td>
+      <td>{{ m.ts(p.created_at) }}</td>
+    </tr>
+    {% else %}<tr><td colspan="7" class="muted">暂无变更</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

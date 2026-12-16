@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}变更 #{{ push.id }} · frp-console{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>变更 #{{ push.id }} {{ m.push_status(push.status) }}</h2>
+  <table class="kv">
+    <tr><th>客户端</th><td><a href="/clients/{{ client.id }}">{{ client.name }}</a></td></tr>
+    <tr><th>操作人</th><td>{{ push.actor }} · {{ m.ts(push.created_at) }}</td></tr>
+    <tr><th>说明</th><td>{{ push.note or '—' }}</td></tr>
+    <tr><th>下发快照</th><td>{% if snap %}<a href="/snapshots/{{ snap.id }}">#{{ snap.id }}</a>（配置哈希 <code class="mono">{{ snap.sha256 }}</code>）{% else %}—（校验失败未生成）{% endif %}</td></tr>
+    <tr><th>失败原因</th><td class="mono">{{ push.error or '—' }}</td></tr>
+    <tr><th>客户端回执</th><td>
+      {% if ack %}{{ m.ts(ack.created_at) }} · applied <code class="mono">{{ ack.applied_hash[:12] if ack.applied_hash }}</code>{% if ack.changed %} · 内容有变化{% endif %}{% if not ack.verify_ok %} · <b class="err">校验未通过</b>{% endif %}{% if not ack.reload_ok %} · <b class="err">reload 失败</b>{% endif %}{% if ack.error %} · <span class="err">{{ ack.error }}</span>{% endif %}
+      {% else %}尚未收到回执{% endif %}
+    </td></tr>
+  </table>
+</div>
+{% if snap %}
+<div class="card">
+  <h2>配置差异 {% if prev %}（相对上一版本 #{{
+ prev.id }}）{% else %}（首次下发）{% endif %}</h2>
+  {% if diff_rows %}
+  <pre class="code diff">{% for r in diff_rows %}<span class="{{ 'add' if r.tag == '+' else ('del' if r.tag == '-' else 'ctx') }}">{{ r.text }}
+</span>{% endfor %}</pre>
+  {% else %}<p class="muted">内容相同（可能是重发同一版本）。</p>{% endif %}
+  <a class="btn btn-sm" href="/snapshots/{{ snap.id }}">查看完整配置</a>
+</div>
+{% endif %}
+{% endblock %}
