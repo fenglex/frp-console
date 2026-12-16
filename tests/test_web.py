@@ -139,3 +139,96 @@ def test_delete_requires_note(ui, admin):
     assert "已删除" in r.text
     with pytest.raises(ServiceError):
         service.client_get(c.id)
+
+
+# ====================================================================== PRG: handlers must redirect, never dump ORM rows as JSON
+def _csrf_from(ui, path: str) -> str:
+    return _csrf(ui.get(path).text)
+
+
+def _form_of(html: str, action_suffix: str) -> dict:
+    """All inputs (name, value) of the first form whose action ends with action_suffix."""
+    import html as _html
+
+    start = html.index(f'action="{action_suffix}"') if f'action="{action_suffix}"' in html else html.index(action_suffix)
+    chunk = html[html.rfind("<form", 0, start):]
+    chunk = chunk[: chunk.find("</form>")]
+    out = {}
+    for m in re.finditer(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', chunk):
+        out.setdefault(m.group(1), _html.unescape(m.group(2)))
+    return out
+
+
+def test_client_edit_redirects_and_never_leaks_secrets(env, ui, admin):
+    """保存客户端后必须 303 回详情页；曾因 `_svc() or redirect` 把 ORM 行当响应体，整行 JSON（含 admin_password / token_hash）打到页面。"""
+    from frp_console.app import service
+    username, password = admin
+    c, _ = service.client_create(username, name="node1", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    service.client_update(username, c.id, admin_password="S3cretPass")
+    _login(ui, username, password)
+    csrf = _csrf_from(ui, f"/clients/{c.id}/edit")
+    r = ui.post(f"/clients/{c.id}/edit", data={
+        "_csrf": csrf, "name": "node1", "grp": "default", "frp_version": "0.72.1", "os_arch": "linux_amd64",
+        "admin_port": "7400", "admin_user": "frpadmin", "extra_json": "{}", "notes": "edited-by-test",
+    }, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    assert r.headers["location"] == f"/clients/{c.id}"
+    assert "token_hash" not in r.text and "admin_password" not in r.text
+    assert service.client_get(c.id).notes == "edited-by-test"
+
+
+def test_tunnel_write_handlers_all_redirect(env, ui, admin):
+    """隧道创建/编辑/删除/启停：成功一律 303，且响应体不含 ORM 序列化痕迹。"""
+    from frp_console.app import service
+    username, password = admin
+    c, _ = service.client_create(username, name="node1", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    _login(ui, username, password)
+
+    csrf = _csrf_from(ui, f"/clients/{c.id}/tunnels/new")
+    base = {"_csrf": csrf, "kind": "proxy", "type": "tcp", "local_ip": "127.0.0.1", "extra_json": "{}"}
+    r = ui.post(f"/clients/{c.id}/tunnels/new", data={**base, "name": "ssh", "local_port": "22", "remote_port": "16022"},
+                follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/clients/{c.id}", r.text
+    t = service.tunnel_list(c.id)[0]
+
+    csrf = _csrf_from(ui, f"/tunnels/{t.id}/edit")
+    r = ui.post(f"/tunnels/{t.id}/edit", data={**base, "name": "ssh", "local_port": "22", "remote_port": "16023"},
+                follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/clients/{c.id}", r.text
+
+    csrf = _csrf_from(ui, f"/clients/{c.id}")
+    r = ui.post(f"/clients/{c.id}/tunnels/{t.id}/toggle", data={"_csrf": csrf, "enable": "0"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/clients/{c.id}", r.text
+
+    r = ui.post(f"/clients/{c.id}/tunnels/{t.id}/delete", data={"_csrf": csrf, "note": "cleanup"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/clients/{c.id}", r.text
+    assert service.tunnel_list(c.id) == []
+
+
+def test_client_delete_redirects(env, ui, admin):
+    from frp_console.app import service
+    username, password = admin
+    c, _ = service.client_create(username, name="node1", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    _login(ui, username, password)
+    csrf = _csrf_from(ui, f"/clients/{c.id}")
+    r = ui.post(f"/clients/{c.id}/delete", data={"_csrf": csrf, "note": "cleanup"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/clients", r.text
+    with pytest.raises(service.ServiceError):
+        service.client_get(c.id)
+
+
+def test_client_edit_validation_error_rerenders_form(env, ui, admin):
+    """ServiceError 仍回到编辑页并提示错误，而不是 500。"""
+    from frp_console.app import service
+    username, password = admin
+    c, _ = service.client_create(username, name="node1", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    other, _ = service.client_create(username, name="node2", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    _login(ui, username, password)
+    csrf = _csrf_from(ui, f"/clients/{c.id}/edit")
+    r = ui.post(f"/clients/{c.id}/edit", data={
+        "name": "node2",  # duplicate name → ServiceError
+        "_csrf": csrf, "grp": "default", "frp_version": "0.72.1", "os_arch": "linux_amd64",
+        "admin_port": "7400", "admin_user": "frpadmin", "extra_json": "{}",
+    }, follow_redirects=True)
+    assert r.status_code == 200
+    assert "已存在" in r.text

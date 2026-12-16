@@ -51,7 +51,22 @@ def _redirect(message: str, kind: str = "ok", to: str | None = None, request: Re
 
 
 def _svc(call, request: Request, user: User, back: str):
-    """Run a service call; on ServiceError flash the message and go back."""
+    """Run a service call; on ServiceError flash the message and go back.
+
+    Returns None on success — callers must redirect themselves. Never return the
+    service result from here: ORM rows are truthy and would be JSON-serialized
+    (leaking admin_password / token_hash) if a handler returned them as-is.
+    """
+    try:
+        call()
+        return None
+    except ServiceError as e:
+        detail = f"（{e.detail}）" if e.detail else ""
+        return _redirect(f"{e.message}{detail}", "error", back, request)
+
+
+def _svc_value(call, request: Request, user: User, back: str):
+    """Like _svc but returns the service's plain value (str / outcome object) on success."""
     try:
         return call()
     except ServiceError as e:
@@ -265,7 +280,8 @@ async def client_edit_submit(request: Request, client_id: int, user: User = Depe
 
     def call():
         return service.client_update(user.username, client_id, **fields)
-    return _svc(call, request, user, f"/clients/{client_id}/edit") or _redirect("客户端已更新；若改动影响配置，请下发使其生效", "ok", f"/clients/{client_id}", request)
+    err = _svc(call, request, user, f"/clients/{client_id}/edit")
+    return err if err is not None else _redirect("客户端已更新；若改动影响配置，请下发使其生效", "ok", f"/clients/{client_id}", request)
 
 
 @router.post("/clients/{client_id}/delete")
@@ -277,7 +293,8 @@ async def client_delete_submit(request: Request, client_id: int, user: User = De
 
     def call():
         return service.client_delete(user.username, client_id)
-    return _svc(call, request, user, f"/clients/{client_id}") or _redirect(f"客户端 {name} 已删除", "ok", "/clients", request)
+    err = _svc(call, request, user, f"/clients/{client_id}")
+    return err if err is not None else _redirect(f"客户端 {name} 已删除", "ok", "/clients", request)
 
 
 @router.post("/clients/{client_id}/push")
@@ -288,8 +305,8 @@ async def client_push(request: Request, client_id: int, user: User = Depends(req
 
     def call():
         return service.push_publish(settings, user.username, client_id, note=note)
-    out = _svc(call, request, user, f"/clients/{client_id}")
-    if out is not None:
+    out = _svc_value(call, request, user, f"/clients/{client_id}")
+    if not isinstance(out, service.PushOutcome):
         return out
     return _redirect(f"已下发（#{out.push.id}），客户端将在一个轮询周期内生效", "ok", f"/clients/{client_id}", request)
 
@@ -301,8 +318,8 @@ async def client_verify(request: Request, client_id: int, user: User = Depends(r
 
     def call():
         return service.verify_desired(settings, user.username, client_id)
-    ver = _svc(call, request, user, f"/clients/{client_id}")
-    if ver is not None and not hasattr(ver, "ok"):
+    ver = _svc_value(call, request, user, f"/clients/{client_id}")
+    if not hasattr(ver, "ok"):
         return ver
     if ver.ok:
         flash_set(request, f"校验通过：{ver.output}", "ok")
@@ -320,8 +337,8 @@ async def client_rollback(request: Request, client_id: int, user: User = Depends
 
     def call():
         return service.rollback(settings, user.username, client_id, snapshot_id, note)
-    out = _svc(call, request, user, f"/clients/{client_id}")
-    if out is not None:
+    out = _svc_value(call, request, user, f"/clients/{client_id}")
+    if not isinstance(out, service.PushOutcome):
         return out
     return _redirect(f"已回滚到快照 #{snapshot_id}，等待客户端拉取", "ok", f"/clients/{client_id}", request)
 
@@ -332,8 +349,8 @@ async def client_token_rotate(request: Request, client_id: int, user: User = Dep
 
     def call():
         return service.client_rotate_token(user.username, client_id)
-    token = _svc(call, request, user, f"/clients/{client_id}")
-    if token is not None and not isinstance(token, str):
+    token = _svc_value(call, request, user, f"/clients/{client_id}")
+    if not isinstance(token, str):
         return token
     settings = load_settings()
     base = settings.external_url or str(request.base_url).rstrip("/")
@@ -418,7 +435,8 @@ async def tunnel_delete(request: Request, client_id: int, tunnel_id: int, user: 
 
     def call():
         return service.tunnel_delete(user.username, tunnel_id)
-    return _svc(call, request, user, f"/clients/{client_id}") or _redirect("隧道已删除；下发后客户端将移除该代理", "ok", f"/clients/{client_id}", request)
+    err = _svc(call, request, user, f"/clients/{client_id}")
+    return err if err is not None else _redirect("隧道已删除；下发后客户端将移除该代理", "ok", f"/clients/{client_id}", request)
 
 
 @router.post("/clients/{client_id}/tunnels/{tunnel_id}/toggle")
@@ -428,7 +446,8 @@ async def tunnel_toggle(request: Request, client_id: int, tunnel_id: int, user: 
 
     def call():
         return service.tunnel_set_enabled(user.username, tunnel_id, enable)
-    return _svc(call, request, user, f"/clients/{client_id}") or _redirect(
+    err = _svc(call, request, user, f"/clients/{client_id}")
+    return err if err is not None else _redirect(
         ("隧道已启用；下发后生效" if enable else "隧道已停用；下发后生效"), "ok", f"/clients/{client_id}", request)
 
 
