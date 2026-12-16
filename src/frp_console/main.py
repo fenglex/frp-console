@@ -35,6 +35,10 @@ def create_app(*, init_db: bool = True) -> FastAPI:
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
+        # HTML pages carry per-session CSRF tokens and live status: never let the browser store them,
+        # otherwise a page rendered before the session expired can be replayed from bfcache/history.
+        if request.url.path.startswith("/static/") is False and resp.headers.get("content-type", "").startswith("text/html"):
+            resp.headers.setdefault("Cache-Control", "no-store")
         return resp
 
     @app.exception_handler(StarletteHTTPException)

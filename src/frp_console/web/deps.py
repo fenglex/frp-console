@@ -37,10 +37,13 @@ def get_user(request: Request) -> User | None:
     return user
 
 
+LOGIN_REDIRECT = "/login?expired=1"
+
+
 def require_user(request: Request) -> User:
     user = get_user(request)
     if user is None:
-        raise HTTPException(status_code=302, headers={"Location": "/login"})
+        raise HTTPException(status_code=302, headers={"Location": LOGIN_REDIRECT})
     return user
 
 
@@ -65,7 +68,7 @@ async def check_csrf(request: Request) -> None:
     """Form-post guard: compare submitted token with the session's token."""
     row, _user = current_session(request)
     if row is None:
-        raise HTTPException(status_code=302, headers={"Location": "/login"})
+        raise HTTPException(status_code=302, headers={"Location": LOGIN_REDIRECT})
     form = await request.form()
     given = str(form.get("_csrf", ""))
     if not given or given != row.csrf:

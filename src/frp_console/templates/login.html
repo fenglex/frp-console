@@ -5,6 +5,7 @@
   <h1>frp-console</h1>
   <p class="muted">frp 隧道控制台</p>
   {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
+  {% if expired %}<div class="banner banner-warn">登录已过期，请重新登录。</div>{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
     <label>用户名 <input name="username" autocomplete="username" autofocus required></label>

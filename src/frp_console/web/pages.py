@@ -82,11 +82,10 @@ async def _form(request: Request):
 
 # ====================================================================== login / logout
 @router.get("/login", response_class=HTMLResponse)
-def login_page(request: Request, user: User | None = Depends(get_user)):
-    settings = load_settings()
+def login_page(request: Request, user: User | None = Depends(get_user), expired: int = 0):
     if user is not None:
         return RedirectResponse("/", status_code=303)
-    return _render(request, None, "login.html", error="", active="login")
+    return _render(request, None, "login.html", error="", expired=bool(expired), active="login")
 
 
 @router.post("/login")

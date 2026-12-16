@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -232,3 +233,26 @@ def test_client_edit_validation_error_rerenders_form(env, ui, admin):
     }, follow_redirects=True)
     assert r.status_code == 200
     assert "已存在" in r.text
+
+
+def test_session_expiry_redirects_with_hint_and_no_store(ui, admin):
+    """会话过期：页面守卫跳 /login?expired=1（登录页给出提示），HTML 页面 Cache-Control: no-store。"""
+    from frp_console.app import db as _db
+    from frp_console.app.models import Session as DbSession, utcnow
+    username, password = admin
+    _login(ui, username, password)
+    r = ui.get("/clients")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    # expire the session row directly (simulates idle timeout)
+    with _db.db_session() as s, s.begin():
+        for row in s.query(DbSession).all():
+            row.expires_at = utcnow() - timedelta(minutes=1)
+    r = ui.get("/clients", follow_redirects=False)
+    assert r.status_code in (302, 303)
+    assert r.headers["location"] == "/login?expired=1"
+    html = ui.get("/login?expired=1").text
+    assert "登录已过期" in html
+    # the panel endpoint (polled by JS) answers with the same redirect, never a 200 login page body
+    r = ui.get("/clients/1/panel", follow_redirects=False)
+    assert r.status_code in (302, 303) and r.headers["location"] == "/login?expired=1"

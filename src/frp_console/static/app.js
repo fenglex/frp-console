@@ -140,10 +140,24 @@
     var url = host.getAttribute('data-poll');
     var interval = parseInt(host.getAttribute('data-interval') || '10000', 10);
     var timer = null;
+    function sessionExpired() {
+      if (timer) { clearInterval(timer); timer = null; }
+      host.classList.add('session-expired');
+      host.innerHTML =
+        '<div class="session-expired-banner">' +
+          '<div><strong>登录已过期</strong><span class="muted"> 页面内容已停止刷新，请重新登录后继续。</span></div>' +
+          '<a class="btn btn-primary" href="/login">重新登录</a>' +
+        '</div>';
+    }
     function tick() {
-      fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
-        .then(function (r) { return r.ok ? r.text() : Promise.reject(r.status); })
+      fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' }, redirect: 'follow' })
+        .then(function (r) {
+          // Page guards answer with 303 → /login; following the redirect yields the login page (200).
+          if (r.redirected && /\/login(\?|$)/.test(new URL(r.url).pathname + '')) { sessionExpired(); return null; }
+          return r.ok ? r.text() : Promise.reject(r.status);
+        })
         .then(function (html) {
+          if (html === null) return;
           var wasFocused = host.contains(document.activeElement);
           if (wasFocused) return; // don't clobber an open <select>
           host.innerHTML = html;
