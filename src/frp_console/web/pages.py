@@ -276,6 +276,8 @@ async def client_edit_submit(request: Request, client_id: int, user: User = Depe
 async def client_delete_submit(request: Request, client_id: int, user: User = Depends(require_operator)):
     form = await _form(request)
     name = service.client_get(client_id).name
+    if not str(form.get("note", "")).strip():
+        return _redirect("请填写操作原因后再执行删除", "error", f"/clients/{client_id}", request)
 
     def call():
         return service.client_delete(user.username, client_id)
@@ -413,6 +415,8 @@ def _tunnel_form_fields(form) -> dict:
 @router.post("/clients/{client_id}/tunnels/{tunnel_id}/delete")
 async def tunnel_delete(request: Request, client_id: int, tunnel_id: int, user: User = Depends(require_operator)):
     form = await _form(request)
+    if not str(form.get("note", "")).strip():
+        return _redirect("请填写操作原因后再执行删除", "error", f"/clients/{client_id}", request)
 
     def call():
         return service.tunnel_delete(user.username, tunnel_id)
@@ -512,6 +516,8 @@ async def frps_submit(request: Request, user: User = Depends(require_admin)):
 @router.post("/frps/{frps_id}/delete")
 async def frps_delete_submit(request: Request, frps_id: int, user: User = Depends(require_admin)):
     form = await _form(request)
+    if not str(form.get("note", "")).strip():
+        return _redirect("请填写操作原因后再执行删除", "error", "/frps", request)
 
     def call():
         return service.frps_delete(user.username, frps_id)
@@ -560,6 +566,8 @@ async def users_password(request: Request, user_id: int, user: User = Depends(re
 @router.post("/users/{user_id}/delete")
 async def users_delete(request: Request, user_id: int, user: User = Depends(require_admin)):
     form = await _form(request)
+    if not str(form.get("note", "")).strip():
+        return _redirect("请填写操作原因后再执行删除", "error", "/users", request)
 
     def call():
         return service.user_delete(user.username, user_id)

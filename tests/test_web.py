@@ -95,3 +95,26 @@ def test_viewer_role_gates(env, ui, admin):
 def test_anonymous_redirects_to_login(ui):
     r = ui.get("/clients", follow_redirects=False)
     assert r.status_code in (302, 303) and r.headers["location"].startswith("/login")
+
+
+def test_delete_requires_note(ui, admin):
+    """删除类操作必须填写原因：服务端兜底，无 note 一律拒绝。"""
+    from frp_console.app import service
+    from frp_console.app.service import ServiceError
+    username, password = admin
+    _login(ui, username, password)
+    frps = service.frps_create(username, name="hw", addr="1.2.3.4", port=7000, token="t")
+    c, _ = service.client_create(username, name="node1", frps_id=frps.id, frp_version="0.72.1")
+    csrf = _csrf(ui.get(f"/clients/{c.id}").text)
+    # 无 note → 拒绝且客户端仍在
+    r = ui.post(f"/clients/{c.id}/delete", data={"_csrf": csrf}, follow_redirects=True)
+    assert "请填写操作原因" in r.text
+    assert service.client_get(c.id).name == "node1"
+    # 空白 note 同样拒绝
+    r = ui.post(f"/clients/{c.id}/delete", data={"_csrf": csrf, "note": "   "}, follow_redirects=True)
+    assert "请填写操作原因" in r.text
+    # 带 note → 删除成功
+    r = ui.post(f"/clients/{c.id}/delete", data={"_csrf": csrf, "note": "测试清理"}, follow_redirects=True)
+    assert "已删除" in r.text
+    with pytest.raises(ServiceError):
+        service.client_get(c.id)

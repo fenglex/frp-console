@@ -18,17 +18,33 @@
   function scanTs(root) { (root || document).querySelectorAll('.ts[data-ts]').forEach(renderTs); }
 
   // ---- 2. confirm dialog for dangerous actions (data-confirm / data-note / optional reason)
+  // 原因说明必填时用原生 required 校验拦截（浏览器气泡提示），服务端也强制校验。
   var dlg = null;
   function ensureDialog() {
     if (dlg) return dlg;
     dlg = document.createElement('dialog');
     dlg.innerHTML =
-      '<div class="dlg-head">请确认</div>' +
+      '<form method=dialog><div class="dlg-head">请确认</div>' +
       '<div class="dlg-msg"></div>' +
-      '<div class="dlg-note" hidden><label>原因说明（会记入审计日志）<textarea rows="2"></textarea></label></div>' +
-      '<div class="dlg-actions"><button class="btn" data-act="cancel">取消</button>' +
-      '<button class="btn btn-primary" data-act="ok">确认执行</button></div>';
+      '<div class="dlg-note" hidden><label>原因说明（必填，会记入审计日志）<textarea rows="2" required></textarea></label></div>' +
+      '<div class="dlg-actions"><button class="btn" value=cancel formnovalidate>取消</button>' +
+      '<button class="btn btn-primary" value=ok>确认执行</button></div></form>';
     document.body.appendChild(dlg);
+    dlg.querySelector('form').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      if (ev.submitter && ev.submitter.value === 'cancel') { dlg.close(); return; }
+      var pf = dlg._form, trig = dlg._trigger;
+      if (!pf) { dlg.close(); return; }
+      var note = dlg.querySelector('.dlg-note textarea').value.trim();
+      if (note) {
+        var input = pf.querySelector('input[name=note]');
+        if (!input) { input = document.createElement('input'); input.type = 'hidden'; input.name = 'note'; pf.appendChild(input); }
+        if (!input.value) input.value = note;
+      }
+      pf.dataset.confirmed = '1';
+      dlg.close();
+      if (pf.requestSubmit) pf.requestSubmit(trig); else pf.submit();
+    });
     return dlg;
   }
   function initConfirms(root) {
@@ -47,24 +63,11 @@
         noteWrap.hidden = !needNote;
         noteWrap.querySelector('textarea').required = needNote;
         noteWrap.querySelector('textarea').value = '';
-        var okBtn = d.querySelector('[data-act=ok]');
+        var okBtn = d.querySelector('[value=ok]');
         okBtn.classList.remove('btn-primary');
         okBtn.classList.add(trigger.classList.contains('btn-danger') ? 'btn-danger' : 'btn-primary');
-        d.returnValue = '';
+        d._form = form; d._trigger = trigger;
         d.showModal();
-        d.querySelector('[data-act=cancel]').onclick = function () { d.close(); };
-        d.querySelector('[data-act=ok]').onclick = function () {
-          var note = noteWrap.querySelector('textarea').value.trim();
-          if (needNote && !note) return;
-          if (note) {
-            var input = form.querySelector('input[name=note]');
-            if (!input) { input = document.createElement('input'); input.type = 'hidden'; input.name = 'note'; form.appendChild(input); }
-            if (!input.value) input.value = note;
-          }
-          form.dataset.confirmed = '1';
-          d.close();
-          if (form.requestSubmit) form.requestSubmit(trigger); else form.submit();
-        };
       });
     });
   }
