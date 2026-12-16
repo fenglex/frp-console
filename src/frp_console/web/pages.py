@@ -26,10 +26,8 @@ from .deps import (
     client_ip,
     flash_set,
     get_user,
-    require_admin,
     require_operator,
     require_page_user,
-    require_user,
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -144,23 +142,56 @@ async def logout(request: Request):
     return resp
 
 
-# ====================================================================== my password
+# ====================================================================== settings
+@router.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, user: User = Depends(require_page_user)):
+    keys = service.apikey_list()
+    return _render(request, user, "settings.html", error="", keys=keys, active="settings")
+
+
 @router.get("/me/password", response_class=HTMLResponse)
-def my_password_page(request: Request, user: User = Depends(require_user)):
-    return _render(request, user, "me_password.html", error="", active="")
+def my_password_redirect(request: Request, user: User = Depends(require_page_user)):
+    # Old entry point kept as a redirect so bookmarks keep working.
+    return RedirectResponse("/settings", status_code=303)
 
 
-@router.post("/me/password")
-async def my_password_submit(request: Request, user: User = Depends(require_user)):
+@router.post("/settings/password")
+async def settings_password_submit(request: Request, user: User = Depends(require_page_user)):
     form = await _form(request)
     p1, p2 = str(form.get("password1", "")), str(form.get("password2", ""))
     if len(p1) < 8:
-        return _render(request, user, "me_password.html", error="密码至少 8 位", active="")
+        return _render(request, user, "settings.html", error="密码至少 8 位", keys=service.apikey_list(), active="settings")
     if p1 != p2:
-        return _render(request, user, "me_password.html", error="两次输入的密码不一致", active="")
+        return _render(request, user, "settings.html", error="两次输入的密码不一致", keys=service.apikey_list(), active="settings")
     service.user_set_password(user.username, user.id, p1)
     flash_set(request, "密码已更新", "ok")
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/apikeys")
+async def settings_apikey_create(request: Request, user: User = Depends(require_page_user)):
+    await check_csrf(request)
+    form = await _form(request)
+    name = str(form.get("name", "")).strip()
+    if not name:
+        flash_set(request, "请给 API Key 起个名字", "error")
+        return RedirectResponse("/settings", status_code=303)
+    row, key = service.apikey_create(user.username, name, user_id=user.id)
+    # Plaintext is rendered exactly once on the PRG landing page, never stored.
+    flash_set(request, f"{key}|{row.name}", "apikey")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/apikeys/{key_id}/delete")
+async def settings_apikey_delete(request: Request, key_id: int, user: User = Depends(require_page_user)):
+    await check_csrf(request)
+    try:
+        service.apikey_delete(user.username, key_id)
+    except ServiceError as e:
+        flash_set(request, e.message, "error")
+    else:
+        flash_set(request, "API Key 已删除", "ok")
+    return RedirectResponse("/settings", status_code=303)
 
 
 # ====================================================================== dashboard

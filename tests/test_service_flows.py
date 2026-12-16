@@ -208,14 +208,15 @@ def test_v1_to_v2_migration(env, monkeypatch):
         ))
         conn.execute(text("PRAGMA user_version = 1"))
 
-    db.init_db()  # runs the v1->v2 migration
+    db.init_db()  # runs the v1->v2->v3 migrations
 
     eng2 = create_engine(f"sqlite:///{db_path}")
     with eng2.begin() as conn:
-        assert conn.execute(text("PRAGMA user_version")).scalar() == 2
+        assert conn.execute(text("PRAGMA user_version")).scalar() == 3
         assert "version" in [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
         tables = [r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))]
         assert "audit" not in tables
+        assert "apikey" in tables
         users = conn.execute(text("SELECT username, role, must_change_pwd FROM \"user\"")).all()
         assert users == [("admin", "admin", 0)]
     from frp_console.app.service import user_authenticate

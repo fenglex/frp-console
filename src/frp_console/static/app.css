@@ -153,3 +153,9 @@ details.typedoc summary {
 details.typedoc table.kv { margin: 8px 0; }
 details.typedoc ul { margin: 6px 0 6px 18px; padding: 0; }
 details.typedoc li { margin: 2px 0; }
+
+/* ---- settings: API key reveal */
+.apikey-reveal { border-color: #ecd3a7; }
+.apikey-reveal input[readonly] { background: #f7f9fc; font-family: var(--mono); }
+.apikey-new input { flex: 1; min-width: 200px; }
+.apikey-list td { vertical-align: middle; }

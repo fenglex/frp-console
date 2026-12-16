@@ -1,5 +1,6 @@
-"""JSON API for automation and in-page fetch calls. Session-authenticated for
-management endpoints; errors are {code, message, detail} with secrets stripped."""
+"""JSON API for automation and in-page fetch calls. Authenticated by session
+cookie OR API key (`Authorization: Bearer fpc_…` / `X-API-Key`); errors are
+{code, message, detail} with secrets stripped."""
 from __future__ import annotations
 
 from typing import Any
@@ -11,13 +12,19 @@ from sqlalchemy import text
 from ..app import service
 from ..app.models import User
 from ..settings import Settings
-from .deps import get_settings, get_user, require_admin, require_operator
+from .deps import get_settings, require_admin, require_operator, require_user
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
 
 def _err(e: service.ServiceError) -> HTTPException:
     return HTTPException(status_code=e.code, detail={"code": e.code, "message": e.message, "detail": e.detail})
+
+
+@router.get("/whoami")
+def api_whoami(user: User = Depends(require_user)):
+    """Introspection for automation: confirms the credential works and names the actor."""
+    return {"user": user.username, "role": user.role, "auth": "api_key"}
 
 
 @router.get("/healthz")
@@ -47,7 +54,7 @@ class ClientIn(BaseModel):
 
 
 @router.get("/clients")
-def api_clients(user: User = Depends(get_user)):
+def api_clients(user: User = Depends(require_user)):
     return [
         {
             "id": c.id, "name": c.name, "frps_id": c.frps_id, "grp": c.grp, "frp_version": c.frp_version,
@@ -127,7 +134,7 @@ class TunnelIn(BaseModel):
 
 
 @router.get("/tunnels")
-def api_tunnels(client_id: int | None = None, user: User = Depends(get_user)):
+def api_tunnels(client_id: int | None = None, user: User = Depends(require_user)):
     return [
         {"id": t.id, "client_id": t.client_id, "kind": t.kind, "name": t.name, "type": t.type, "enabled": t.enabled,
          "local": f"{t.local_ip}:{t.local_port}" if t.kind == "proxy" else f"{t.bind_addr}:{t.bind_port}",
@@ -176,7 +183,7 @@ def api_tunnel_enabled(tunnel_id: int, request: Request, user: User = Depends(re
 
 # ------------------------------------------------------------------ render / snapshots / changes
 @router.get("/clients/{client_id}/render")
-def api_render(client_id: int, user: User = Depends(get_user)):
+def api_render(client_id: int, user: User = Depends(require_user)):
     try:
         rr = service.render_only(get_settings(), client_id)
     except service.ServiceError as e:
@@ -185,7 +192,7 @@ def api_render(client_id: int, user: User = Depends(get_user)):
 
 
 @router.get("/snapshots")
-def api_snapshots(client_id: int | None = None, user: User = Depends(get_user)):
+def api_snapshots(client_id: int | None = None, user: User = Depends(require_user)):
     return [
         {"id": s.id, "client_id": s.client_id, "rev": s.rev, "sha256": s.sha256[:12], "created_by": s.created_by,
          "created_at": s.created_at.isoformat(sep=" "), "note": s.note, "restart_required": s.restart_required}
@@ -194,7 +201,7 @@ def api_snapshots(client_id: int | None = None, user: User = Depends(get_user)):
 
 
 @router.get("/snapshots/{snapshot_id}")
-def api_snapshot(snapshot_id: int, user: User = Depends(get_user)):
+def api_snapshot(snapshot_id: int, user: User = Depends(require_user)):
     s = service.snapshot_get(snapshot_id)
     return {"id": s.id, "client_id": s.client_id, "rev": s.rev, "sha256": s.sha256, "config_text": s.config_text,
             "created_by": s.created_by, "created_at": s.created_at.isoformat(sep=" "), "note": s.note}

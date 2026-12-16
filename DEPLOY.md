@@ -346,6 +346,24 @@ curl -fsSL http://<CONSOLE_IP>:18000/install.sh | bash -s -- \
 
 > 卸载脚本不会删除控制台数据库中的客户端记录；请在面板中删除该客户端。
 
+### 6.4 设置页：改密与 API Key
+
+登录后点右上角导航栏的「设置」：
+
+- **修改密码**：至少 8 位，改完当前会话仍然有效。
+- **API Key**：给脚本 / 大模型工具用的长期密钥。点「创建 Key」起个名字（如 `claude`、`ci`），
+  **Key 只显示这一次**，请立即复制保存；列表里只保留前 10 位作为辨识。删除后立即失效。
+
+调用方式（两种任选）：
+
+```bash
+curl -H "Authorization: Bearer fpc_xxx" http://<CONSOLE_IP>:18000/api/v1/whoami
+curl -H "X-API-Key: fpc_xxx"        http://<CONSOLE_IP>:18000/api/v1/clients
+```
+
+API Key 只能访问 `/api/v1/*` JSON 接口，**不能打开网页**（页面只认浏览器会话，避免绕过 CSRF）。
+端点清单见 README「JSON API」一节。
+
 ---
 
 ## 7. 配置项（服务端 `console.env`）

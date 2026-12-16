@@ -215,4 +215,24 @@ class Session(Base):
     user: Mapped[User] = relationship()
 
 
-SCHEMA_VERSION = 2
+class ApiKey(Base):
+    """Long-lived bearer token for the JSON API (scripts, LLM tools).
+
+    Only the sha256 of the key is stored; the plaintext is shown exactly once
+    at creation time. Keys act with the single admin account's privileges.
+    """
+
+    __tablename__ = "apikey"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    key_hash: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    key_hint: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User] = relationship()
+
+
+SCHEMA_VERSION = 3

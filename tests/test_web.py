@@ -60,10 +60,10 @@ def test_login_lands_on_dashboard(ui, admin):
 def test_csrf_required_on_post(ui, admin):
     username, password = admin
     _login(ui, username, password)
-    r = ui.post("/me/password", data={"password1": "x", "password2": "x"})
+    r = ui.post("/settings/password", data={"password1": "x", "password2": "x"})
     assert r.status_code == 403                        # missing token
     # mismatched token
-    r = ui.post("/me/password", data={"_csrf": "nope", "password1": "x", "password2": "x"})
+    r = ui.post("/settings/password", data={"_csrf": "nope", "password1": "x", "password2": "x"})
     assert r.status_code == 403
 
 
@@ -256,3 +256,101 @@ def test_session_expiry_redirects_with_hint_and_no_store(ui, admin):
     # the panel endpoint (polled by JS) answers with the same redirect, never a 200 login page body
     r = ui.get("/clients/1/panel", follow_redirects=False)
     assert r.status_code in (302, 303) and r.headers["location"] == "/login?expired=1"
+
+
+# ---------------------------------------------------------------- settings / API keys
+def _settings_create_key(ui, name: str) -> tuple[str, str]:
+    """Create an API key through the UI; returns (key, csrf)."""
+    csrf = _csrf(ui.get("/settings").text)
+    r = ui.post("/settings/apikeys", data={"_csrf": csrf, "name": name}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    assert r.headers["location"] == "/settings"
+    # key is revealed exactly once, on the landing page
+    page = ui.get("/settings")
+    m = re.search(r'id="new-apikey" value="(fpc_[A-Za-z0-9_-]+)"', page.text)
+    assert m, "api key should be revealed on the landing page"
+    key = m.group(1)
+    assert "new-apikey" not in ui.get("/settings").text, "key must be shown only once"
+    return key, csrf
+
+
+def test_settings_page_lists_keys_and_hides_plaintext(ui, admin):
+    _login(ui, *admin)
+    r = ui.get("/settings")
+    assert r.status_code == 200
+    assert 'action="/settings/password"' in r.text and 'action="/settings/apikeys"' in r.text
+    assert 'href="/me/password"' not in r.text          # moved into settings
+    assert 'href="/settings"' in r.text                 # nav entry
+    key, csrf = _settings_create_key(ui, "claude")
+    r = ui.get("/settings")
+    assert "claude" in r.text and key[:10] in r.text and key not in r.text
+
+
+def test_me_password_redirects_to_settings(ui, admin):
+    _login(ui, *admin)
+    r = ui.get("/me/password", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/settings"
+
+
+def test_password_change_via_settings(ui, admin, env):
+    _login(ui, *admin)
+    csrf = _csrf(ui.get("/settings").text)
+    r = ui.post("/settings/password", data={"_csrf": csrf, "password1": "short", "password2": "short"}, follow_redirects=False)
+    assert r.status_code == 200 and "至少 8 位" in r.text
+    r = ui.post("/settings/password", data={"_csrf": csrf, "password1": "newpass123", "password2": "newpass123"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/settings"
+    assert "密码已更新" in ui.get("/settings").text
+
+
+def test_api_key_authenticates_json_api(ui, admin, setup):
+    _login(ui, *admin)
+    key, _ = _settings_create_key(ui, "bot")
+    # the key works without a session cookie
+    anon = TestClient(ui.app)
+    for hdr in ({"Authorization": f"Bearer {key}"}, {"X-API-Key": key}):
+        r = anon.get("/api/v1/whoami", headers=hdr)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"user": "admin", "role": "admin", "auth": "api_key"}
+        r = anon.get("/api/v1/clients", headers=hdr)
+        assert r.status_code == 200 and any(c["name"] == "node1" for c in r.json())
+    # and it can write
+    r = anon.post("/api/v1/tunnels", headers={"Authorization": f"Bearer {key}"},
+                  json={"client_id": setup[1].id, "name": "web", "type": "tcp", "local_port": 80, "remote_port": 18080})
+    assert r.status_code == 200, r.text
+    assert anon.delete(f"/api/v1/tunnels/{r.json()['id']}", headers={"X-API-Key": key}).status_code == 200
+
+
+def test_api_key_rejected_when_invalid_or_revoked(ui, admin):
+    _login(ui, *admin)
+    anon = TestClient(ui.app)
+    r = anon.get("/api/v1/clients", headers={"Authorization": "Bearer fpc_" + "x" * 40})
+    assert r.status_code == 401                               # not a 302 to /login
+    r = anon.get("/api/v1/clients", headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401
+    key, _ = _settings_create_key(ui, "temp")
+    assert anon.get("/api/v1/whoami", headers={"X-API-Key": key}).status_code == 200
+    # revoke via UI
+    page = ui.get("/settings").text
+    kid = re.search(r'action="/settings/apikeys/(\d+)/delete"', page).group(1)
+    r = ui.post(f"/settings/apikeys/{kid}/delete", data={"_csrf": _csrf(page)}, follow_redirects=False)
+    assert r.status_code == 303
+    assert anon.get("/api/v1/whoami", headers={"X-API-Key": key}).status_code == 401
+
+
+def test_api_key_cannot_open_html_pages(ui, admin):
+    """A bearer token is a JSON-API credential; it must never drive the browser UI."""
+    _login(ui, *admin)
+    key, _ = _settings_create_key(ui, "pages")
+    anon = TestClient(ui.app)
+    r = anon.get("/settings", headers={"Authorization": f"Bearer {key}"}, follow_redirects=False)
+    assert r.status_code in (302, 303) and "/login" in r.headers["location"]
+    r = anon.get("/", headers={"X-API-Key": key}, follow_redirects=False)
+    assert r.status_code in (302, 303) and "/login" in r.headers["location"]
+
+
+def test_apikey_create_requires_csrf(ui, admin):
+    _login(ui, *admin)
+    r = ui.post("/settings/apikeys", data={"name": "x"}, follow_redirects=False)
+    assert r.status_code == 403
+    r = ui.post("/settings/apikeys", data={"_csrf": "bad", "name": "x"}, follow_redirects=False)
+    assert r.status_code == 403

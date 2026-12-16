@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}设置 · frp-console{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h2>设置</h2>
+</div>
+
+{% if flash and flash[1] == 'apikey' %}
+{% set parts = flash[0].split('|') %}
+<div class="card apikey-reveal">
+  <h2>API Key 已创建</h2>
+  <div class="banner banner-warn">请立即复制保存：出于安全考虑，这个 Key 只显示这一次，关闭页面后无法再查看。</div>
+  <label>名称 <input value="{{ parts[1] if parts|length > 1 else '' }}" readonly></label>  <label>API Key <input class="mono" id="new-apikey" value="{{ parts[0] }}" readonly onclick="this.select()"></label>
+  <div class="inline-row">
+    <button class="btn btn-primary" type="button" data-copy="#new-apikey">复制</button>
+    <a class="btn" href="/settings">我已保存</a>
+  </div>
+</div>
+{% endif %}
+
+<div class="two-col">
+  <div class="card">
+    <h2>修改密码</h2>
+    {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
+    <form method="post" action="/settings/password">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label>新密码（至少 8 位）<input name="password1" type="password" required minlength="8" autocomplete="new-password"></label>
+      <label>再输一遍 <input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
+      <button class="btn btn-primary" type="submit">保存</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>API Key</h2>
+      <span class="muted small">供脚本 / 大模型调用 <code>/api/v1/*</code></span>
+    </div>
+    <form method="post" action="/settings/apikeys" class="inline-row apikey-new">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <input name="name" placeholder="Key 名称，如：claude、ci-script" required maxlength="64">
+      <button class="btn btn-primary" type="submit">创建 Key</button>
+    </form>
+    {% if keys %}
+    <table class="rowlist apikey-list">
+      <thead><tr><th>名称</th><th>Key</th><th>创建时间</th><th>最近使用</th><th></th></tr></thead>
+      <tbody>
+      {% for k in keys %}
+        <tr>
+          <td>{{ k.name or '(未命名)' }}</td>
+          <td class="mono muted">{{ k.key_hint }}</td>
+          <td class="muted">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+          <td class="muted">{{ k.last_used_at.strftime('%Y-%m-%d %H:%M') if k.last_used_at else '从未' }}</td>
+          <td>
+            <form method="post" action="/settings/apikeys/{{ k.id }}/delete" class="inline" data-confirm="删除后使用该 Key 的脚本会立即失效，确定？">
+              <input type="hidden" name="_csrf" value="{{ csrf }}">
+              <button class="btn btn-danger btn-sm" type="submit">删除</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="muted small">Key 只在创建时显示一次；删除后立即失效。用法：<code>Authorization: Bearer fpc_…</code> 或 <code>X-API-Key: fpc_…</code>。</p>
+    {% else %}
+    <p class="muted">还没有 API Key。创建一个后，脚本和大模型工具就能通过 HTTP 接口管理客户端与隧道。</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

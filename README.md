@@ -32,8 +32,11 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
   上报出错分别落 drift / failed；配置文件被外部篡改会被 agent 自动恢复（下次
   上报比对 desired 哈希即可发现）；超过 `FRP_CONSOLE_OFFLINE_AFTER`（秒，默认 90）
   无上报判 offline。
-- **单账号**：只有一个 admin 账号（首次启动创建 admin/admin，登录后可改密）；
+- **单账号**：只有一个 admin 账号（首次启动创建 admin/admin，登录后在「设置」页改密）；
   scrypt 密码哈希；会话 cookie + per-session CSRF；登录失败锁定。
+- **API Key**：在「设置」页创建/删除长期密钥，脚本与大模型工具凭 Key 直接调用
+  `/api/v1/*`（`Authorization: Bearer fpc_…` 或 `X-API-Key: fpc_…`）；Key 只存哈希、
+  只在创建时显示一次；只能访问 JSON API，不能打开页面（不能绕过 CSRF）。
 - **版本与回滚**：每客户端固定保留最近 `FRP_CONSOLE_SNAPSHOT_KEEP`（默认 10）个
   配置快照，可在 UI/CLI 里回滚到任意保留版本；客户端列表展示 frpc 版本，frps 版本
   显示在页面页脚，心跳时间显示完整日期+时分秒。
@@ -130,6 +133,35 @@ frp-console doctor                             # 环境自检（目录/权限/fr
 | `GET /desired` | 当前期望配置文本；`ETag`/`If-None-Match` 协商，未变返回 304；头里带 `X-Frp-Restart`（冷段变更需重启 frpc） |
 | `GET /frp/{os_arch}/{version}` | 下载对应 frp 发行包 |
 | `POST /report` | 上报：`X-Applied-Hash`、`X-Verify-Ok`、`X-Reload-Ok`、`X-Frpc-Running`、`X-Error-B64`…；body 为 frpc `/api/status` 原文 |
+
+## JSON API（供脚本 / 大模型调用）
+
+控制台的 JSON API 挂在 `/api/v1/*`，两种鉴权方式任选：浏览器会话 cookie（页面内的 fetch
+使用），或 **API Key**（在「设置」页创建，只显示一次，请立即保存）：
+
+```bash
+curl -H "Authorization: Bearer fpc_xxxxxxxx" http://console:18000/api/v1/whoami
+curl -H "X-API-Key: fpc_xxxxxxxx" http://console:18000/api/v1/clients
+```
+
+| 端点 | 说明 |
+|---|---|
+| `GET /whoami` | 校验 Key 是否有效，返回当前身份 |
+| `GET /clients` | 客户端列表（含状态、隧道数） |
+| `POST /clients` | 新建客户端；响应里的 `token` 只出现这一次 |
+| `POST /clients/{id}/token` | 重置客户端拉取 token（旧 token 立即失效） |
+| `POST /clients/{id}/push?note=` | 渲染 → `frpc verify` → 快照 → 标记 desired |
+| `POST /clients/{id}/rollback?snapshot=&note=` | 回滚到指定快照并发新 rev |
+| `GET /clients/{id}/render` | 预览将要下发的配置文本（不落盘） |
+| `GET /tunnels?client_id=` | 隧道列表 |
+| `POST /tunnels` / `PUT /tunnels/{id}` / `DELETE /tunnels/{id}` | 隧道增改删（改完需 push 才生效） |
+| `POST /tunnels/{id}/enabled?value=true|false` | 启用 / 停用 |
+| `GET /snapshots` / `GET /snapshots/{id}` | 快照列表 / 详情（含配置文本） |
+| `GET /metrics` | 客户端状态计数 |
+
+错误统一为 `{"detail": {"code", "message", "detail"}}`；Key 无效或已删除返回 **401**（不是 302）。
+典型工作流：`GET /clients` 拿 id → `POST /tunnels` → `POST /clients/{id}/push` → 轮询
+`GET /clients` 看 `state` 是否回到 `ok`。
 
 ## 数据与目录
 

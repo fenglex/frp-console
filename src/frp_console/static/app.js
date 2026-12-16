@@ -78,7 +78,7 @@
       btn.addEventListener('click', function () {
         var el = document.querySelector(btn.getAttribute('data-copy'));
         if (!el) return;
-        var text = el.textContent.trim();
+        var text = (el.value !== undefined && el.tagName === 'INPUT') ? el.value : el.textContent.trim();
         (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () {
           var old = btn.textContent; btn.textContent = '已复制';
           setTimeout(function () { btn.textContent = old; }, 1200);

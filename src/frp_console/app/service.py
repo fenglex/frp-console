@@ -22,6 +22,7 @@ from .auth import gen_password, hash_password, hash_token, new_token
 from .db import session_scope, write_lock
 from .models import (
     Ack,
+    ApiKey,
     Client,
     Frps,
     Push,
@@ -835,6 +836,62 @@ def hash_password_ok(password: str, stored: str) -> bool:
     from .auth import verify_password
 
     return verify_password(password, stored)
+
+
+# ====================================================================== API keys
+API_KEY_PREFIX = "fpc_"
+
+
+def apikey_create(actor: str, name: str = "", *, user_id: int | None = None) -> tuple[ApiKey, str]:
+    """Mint a key; returns (row, plaintext). Plaintext is never stored and never
+    retrievable again — callers must surface it exactly once."""
+    name = (name or "").strip()[:64]
+    key = API_KEY_PREFIX + new_token(32)
+    with write_lock, session_scope() as db:
+        uid = user_id if user_id is not None else _single_admin_id(db)
+        row = ApiKey(user_id=uid, name=name, key_hash=hash_token(key), key_hint=key[:10] + "…")
+        db.add(row)
+        db.flush()
+        return row, key
+
+
+def apikey_list() -> list[ApiKey]:
+    with session_scope() as db:
+        return list(db.scalars(select(ApiKey).order_by(ApiKey.id.desc())))
+
+
+def apikey_delete(actor: str, key_id: int) -> None:
+    with write_lock, session_scope() as db:
+        row = db.get(ApiKey, key_id)
+        if row is None:
+            raise ServiceError("API Key 不存在", code=404)
+        db.delete(row)
+
+
+def apikey_authenticate(key: str) -> tuple[User, ApiKey] | None:
+    """Constant-time-ish lookup by sha256; bumps last_used_at at most once a minute."""
+    key = key.strip()
+    if not key.startswith(API_KEY_PREFIX) or len(key) < 20:
+        return None
+    h = hash_token(key)
+    with write_lock, session_scope() as db:
+        row = db.scalar(select(ApiKey).where(ApiKey.key_hash == h))
+        if row is None:
+            return None
+        user = db.get(User, row.user_id)
+        if user is None or user.disabled:
+            return None
+        now = utcnow()
+        if row.last_used_at is None or (now - row.last_used_at).total_seconds() > 60:
+            row.last_used_at = now
+        return user, row
+
+
+def _single_admin_id(db) -> int:
+    row = db.scalar(select(User).where(User.role == "admin").order_by(User.id))
+    if row is None:
+        raise ServiceError("没有可用的 admin 账号", code=500)
+    return row.id
 
 
 # ====================================================================== doctor

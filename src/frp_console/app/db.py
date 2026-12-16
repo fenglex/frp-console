@@ -85,6 +85,10 @@ def _migrate(conn, from_version: int) -> None:
             "UPDATE \"user\" SET role='admin', disabled=0, must_change_pwd=0, "
             "password_hash=:h WHERE username='admin'"
         ), {"h": _admin_default_hash()})
+    if from_version < 3:
+        # v3: API keys for the JSON API. The table itself is created by create_all();
+        # the stamp only matters so a downgrade is detected.
+        pass
 
 
 def _admin_default_hash() -> str:
