@@ -42,12 +42,16 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
 
 ## 服务端一键部署
 
+> 更完整的部署步骤（frps、反向代理 HTTPS、备份升级、故障排查等）见 [DEPLOY.md](DEPLOY.md)。
+
 要求：Linux x86_64、systemd、Python ≥3.11、root。
 
 ```bash
 bash src/frp_console/deploy/install-server.sh \
-    --url http://<服务器IP或域名>:18000          # 客户端可达的地址（接入命令里会用到）
-    # 可选：--port 18000  --data-dir /var/lib/frp-console  --no-fetch-frp
+    --url http://<服务器IP或域名>:18000 \
+    --frps-addr <FRPS_IP> --frps-port 7000 \
+    --frps-token '<FRPS_TOKEN>' --frps-version 0.72.1
+# 可选：--host 127.0.0.1 --port 18000 --data-dir /var/lib/frp-console --no-fetch-frp
 ```
 
 脚本做完全部事情：建 `/opt/frp-console/venv` 并安装本包 → 初始化数据库（首次启动
