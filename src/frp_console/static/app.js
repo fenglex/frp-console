@@ -98,6 +98,14 @@
     var container = form.closest('form');
     var kindSel = container.querySelector('select[name=kind]');
     var typeSel = container.querySelector('select[name=type]');
+    function syncDocs() {
+      var kind = kindSel.value, type = typeSel.value;
+      document.querySelectorAll('details.typedoc[data-for]').forEach(function (d) {
+        var want = d.getAttribute('data-for');
+        var open = want === '_common' ? null : want === kind + '-' + type;
+        if (open !== null) d.open = open;
+      });
+    }
     function syncTypes() {
       var kind = kindSel.value;
       typeSel.querySelectorAll('option').forEach(function (o) {
@@ -118,9 +126,10 @@
         fs.hidden = !show;
       });
     }
-    kindSel.addEventListener('change', syncTypes);
-    typeSel.addEventListener('change', syncDeps);
+    kindSel.addEventListener('change', function () { syncTypes(); syncDocs(); });
+    typeSel.addEventListener('change', function () { syncDeps(); syncDocs(); });
     syncTypes();
+    syncDocs();
   }
 
   // ---- 5. live panel polling (client detail)

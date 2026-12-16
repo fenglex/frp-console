@@ -67,4 +67,32 @@
     </div>
   </form>
 </div>
+
+<div class="card">
+  <h2>类型配置说明</h2>
+  <p class="muted small">切换上面的「方向 / 协议类型」，会自动展开对应说明。所有类型的通用规则见末尾。</p>
+  {% for key, doc in typedocs %}
+  <details class="typedoc" data-for="{{ key }}">
+    <summary><code>{{ key.split('-')[1] }}</code> · {{ doc.title.split('·')[1].strip() if '·' in doc.title else doc.title }}{% if key.startswith('visitor') %} <span class="badge badge-warn">访问端</span>{% endif %}</summary>
+    <p>{{ doc.summary }}</p>
+    <table class="kv">
+      <tr><th>必填</th><td><code class="mono">{{ doc.required }}</code></td></tr>
+      {% for fname, fdesc in doc.fields %}
+      <tr><th>{{ fname }}</th><td>{{ fdesc }}</td></tr>
+      {% endfor %}
+    </table>
+    <p class="muted small">生成的配置片段：</p>
+    <pre class="code">{{ doc.example }}</pre>
+    <ul>
+      {% for n in doc.notes %}<li class="muted">{{ n }}</li>{% endfor %}
+    </ul>
+  </details>
+  {% endfor %}
+  <details class="typedoc" data-for="_common">
+    <summary>通用规则（所有类型）</summary>
+    <ul>
+      {% for n in common_notes %}<li class="muted">{{ n }}</li>{% endfor %}
+    </ul>
+  </details>
+</div>
 {% endblock %}

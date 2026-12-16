@@ -66,6 +66,22 @@ def test_csrf_required_on_post(ui, admin):
     assert r.status_code == 403
 
 
+def test_tunnel_form_has_type_docs(env, ui, admin):
+    """每种 kind/type 组合都在表单页里有配置说明文档。"""
+    from frp_console.app import service
+    username, password = admin
+    _login(ui, username, password)
+    frps = service.frps_create(username, name="hw", addr="1.2.3.4", port=7000, token="t")
+    c, _ = service.client_create(username, name="node1", frps_id=frps.id, frp_version="0.72.1")
+    html = ui.get(f"/clients/{c.id}/tunnels/new").text
+    from frp_console.app.typedocs import DOCS, ordered
+
+    assert html.count('data-for="') == len(DOCS) + 1  # +1 for the common-notes block
+    for key, doc in ordered():
+        assert f'data-for="{key}"' in html, key
+        assert doc["summary"][:12] in html, key
+
+
 def test_anonymous_redirects_to_login(ui):
     r = ui.get("/clients", follow_redirects=False)
     assert r.status_code in (302, 303) and r.headers["location"].startswith("/login")

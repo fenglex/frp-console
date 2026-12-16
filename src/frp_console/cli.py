@@ -241,6 +241,27 @@ tunnel_app = typer.Typer(help="管理隧道")
 app.add_typer(tunnel_app, name="tunnel")
 
 
+@tunnel_app.command("types")
+def tunnel_types() -> None:
+    """打印各隧道类型的配置说明（与 Web 表单里的文档同源）。"""
+    from .app.typedocs import COMMON_NOTES, ordered
+
+    for key, doc in ordered():
+        typer.secho(f"\n=== {doc['title']}　[{key}] ===", fg=typer.colors.CYAN, bold=True)
+        typer.echo(doc["summary"])
+        typer.secho(f"必填: {doc['required']}", fg=typer.colors.YELLOW)
+        for fname, fdesc in doc["fields"]:
+            typer.echo(f"  {fname}  —  {fdesc}")
+        typer.echo("示例:")
+        for line in doc["example"].splitlines():
+            typer.echo(f"  {line}")
+        for n in doc["notes"]:
+            typer.echo(f"  · {n}")
+    typer.secho("\n=== 通用规则（所有类型）===", fg=typer.colors.CYAN, bold=True)
+    for n in COMMON_NOTES:
+        typer.echo(f"  · {n}")
+
+
 @tunnel_app.command("add")
 def tunnel_add(
     client: str = typer.Option(..., "--client", help="客户端 id 或名称"),

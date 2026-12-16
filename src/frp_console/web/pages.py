@@ -18,6 +18,7 @@ from ..app.auth import COOKIE_NAME
 from ..app.models import User, utcnow
 from ..app.render import PROXY_TYPES, VISITOR_TYPES
 from ..app.service import ServiceError
+from ..app.typedocs import COMMON_NOTES, ordered as _typedocs_ordered
 from ..settings import load_settings
 from .deps import (
     base_context,
@@ -349,7 +350,7 @@ def tunnel_new_page(request: Request, client_id: int, user: User = Depends(requi
     settings = load_settings()
     view = service.client_view(settings, client_id)
     return _render(request, user, "tunnels/form.html", view=view, tunnel=None, proxy_types=PROXY_TYPES,
-                   visitor_types=VISITOR_TYPES, error="", active="clients")
+                   visitor_types=VISITOR_TYPES, typedocs=_typedocs_ordered(), common_notes=COMMON_NOTES, error="", active="clients")
 
 
 @router.post("/clients/{client_id}/tunnels/new")
@@ -366,7 +367,8 @@ async def tunnel_new_submit(request: Request, client_id: int, user: User = Depen
     except ServiceError as e:
         detail = f"（{e.detail}）" if e.detail else ""
         return _render(request, user, "tunnels/form.html", view=view, tunnel=None, proxy_types=PROXY_TYPES,
-                       visitor_types=VISITOR_TYPES, error=e.message + detail, form_data=dict(form), active="clients")
+                       visitor_types=VISITOR_TYPES, typedocs=_typedocs_ordered(), common_notes=COMMON_NOTES,
+                   error=e.message + detail, form_data=dict(form), active="clients")
     return _redirect("隧道已创建；记得下发使其生效", "ok", f"/clients/{client_id}", request)
 
 
@@ -376,7 +378,7 @@ def tunnel_edit_page(request: Request, tunnel_id: int, user: User = Depends(requ
     tunnel = service.tunnel_get(tunnel_id)
     view = service.client_view(settings, tunnel.client_id)
     return _render(request, user, "tunnels/form.html", view=view, tunnel=tunnel, proxy_types=PROXY_TYPES,
-                   visitor_types=VISITOR_TYPES, error="", active="clients")
+                   visitor_types=VISITOR_TYPES, typedocs=_typedocs_ordered(), common_notes=COMMON_NOTES, error="", active="clients")
 
 
 @router.post("/tunnels/{tunnel_id}/edit")
@@ -394,7 +396,8 @@ async def tunnel_edit_submit(request: Request, tunnel_id: int, user: User = Depe
     except ServiceError as e:
         detail = f"（{e.detail}）" if e.detail else ""
         return _render(request, user, "tunnels/form.html", view=view, tunnel=tunnel, proxy_types=PROXY_TYPES,
-                       visitor_types=VISITOR_TYPES, error=e.message + detail, form_data=dict(form), active="clients")
+                       visitor_types=VISITOR_TYPES, typedocs=_typedocs_ordered(), common_notes=COMMON_NOTES,
+                   error=e.message + detail, form_data=dict(form), active="clients")
     return _redirect("隧道已更新；记得下发使其生效", "ok", f"/clients/{tunnel.client_id}", request)
 
 
