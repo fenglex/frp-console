@@ -56,20 +56,15 @@ def api_key_from_request(request: Request) -> str:
     return request.headers.get("x-api-key", "").strip()
 
 
-def has_api_key(request: Request) -> bool:
-    return bool(api_key_from_request(request))
-
-
 LOGIN_REDIRECT = "/login?expired=1"
 
 
 def require_user(request: Request) -> User:
+    """JSON API guard: never redirects. A script calling /api/v1/* must get an
+    HTTP 401 it can act on, not a 303 to a login form it cannot render."""
     user = get_user(request)
     if user is None:
-        if has_api_key(request):
-            # Bearer token was presented but invalid: answer in HTTP terms, not a redirect.
-            raise HTTPException(status_code=401, detail="invalid or revoked API key")
-        raise HTTPException(status_code=302, headers={"Location": LOGIN_REDIRECT})
+        raise HTTPException(status_code=401, detail="authentication required")
     return user
 
 

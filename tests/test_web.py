@@ -354,3 +354,16 @@ def test_apikey_create_requires_csrf(ui, admin):
     assert r.status_code == 403
     r = ui.post("/settings/apikeys", data={"_csrf": "bad", "name": "x"}, follow_redirects=False)
     assert r.status_code == 403
+
+
+def test_json_api_never_redirects(ui, admin):
+    """Scripts calling /api/v1/* must get HTTP 401, never a 303 to a login form."""
+    _login(ui, *admin)
+    anon = TestClient(ui.app)
+    for hdrs in ({}, {"Authorization": "Bearer fpc_" + "x" * 40}, {"X-API-Key": "garbage"}):
+        r = anon.get("/api/v1/clients", headers=hdrs, follow_redirects=False)
+        assert r.status_code == 401, (hdrs, r.status_code, r.headers.get("location"))
+        r = anon.post("/api/v1/clients/1/push", headers=hdrs, follow_redirects=False)
+        assert r.status_code == 401
+    # the browser page guard still redirects
+    assert anon.get("/clients", follow_redirects=False).status_code == 303
