@@ -263,7 +263,7 @@ def tunnel_add(
     extra: str = typer.Option("{}", help="高级参数 JSON"),
     notes: str = typer.Option(""),
 ) -> None:
-    fields = dict(type=type, local_ip=local_ip, local_port=local_port, remote_port=remote_port,
+    fields = dict(name=name, type=type, local_ip=local_ip, local_port=local_port, remote_port=remote_port,
                   subdomain=subdomain, custom_domains=custom_domains, secret_key=secret_key,
                   kind=kind, server_name=server_name, bind_addr=bind_addr, bind_port=bind_port,
                   extra_json=extra, notes=notes)
@@ -395,7 +395,7 @@ def push(target: str = typer.Argument(...), note: str = typer.Option("")) -> Non
     except ServiceError as e:
         raise typer.Exit(_err(e))
     typer.secho(f"已发布 push#{out.push.id} 快照#{out.snapshot.id if out.snapshot else '-'} hash={out.push.sha256[:12]} "
-                f"重启需求={'是' if out.restart_required else '否'}", fg=typer.colors.GREEN)
+                f"重启需求={'是' if out.push.restart_required else '否'}", fg=typer.colors.GREEN)
     typer.echo("客户端将在下一次 agent 轮询（≤60s）时拉取并生效。")
 
 

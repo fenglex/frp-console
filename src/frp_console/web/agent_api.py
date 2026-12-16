@@ -78,6 +78,7 @@ async def agent_report(
     x_frpc_running: str = Header(default=""),
     x_frpc_version: str = Header(default=""),
     x_repaired: str = Header(default=""),
+    x_running_hash: str = Header(default=""),
     x_error_b64: str = Header(default=""),
 ):
     settings = get_settings()
@@ -108,6 +109,7 @@ async def agent_report(
         status_json=body[:20000],
         frpc_version=x_frpc_version.strip(),
         repaired=x_repaired.strip().lower() in ("1", "true", "yes"),
+        running_hash=x_running_hash.strip(),
     )
     return Response(status_code=204)
 

@@ -40,11 +40,16 @@ log() { echo "==> $*"; }
 [[ $EUID -eq 0 ]] || die "请以 root 运行"
 command -v systemctl >/dev/null || die "需要 systemd"
 command -v python3 >/dev/null || die "缺少 python3"
-PYVER=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
-python3 - "$PYVER" <<'EOF' || die "需要 Python >= 3.11"
-import sys
-sys.exit(0 if tuple(map(int, sys.argv[1].split("."))) >= (3, 11) else 1)
-EOF
+# 选一个 >= 3.11 的解释器：优先 python3.12 / python3.11（如 CentOS 9 默认 python3 是 3.9）
+PY=""
+for cand in python3.13 python3.12 python3.11 python3; do
+  command -v "$cand" >/dev/null || continue
+  if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    PY="$cand"; break
+  fi
+done
+[[ -n "$PY" ]] || die "需要 Python >= 3.11（可先安装：dnf install python3.12 或 apt install python3.11）"
+log "使用解释器 $PY ($($PY -V 2>&1))"
 [[ -f "$SRC_DIR/pyproject.toml" ]] || die "源码目录不对：$SRC_DIR 下没有 pyproject.toml"
 
 detect_ip() {
@@ -57,7 +62,7 @@ chmod 700 "$DATA_DIR" || true
 
 log "创建 venv 并安装 frp-console（需要能访问 PyPI）"
 if [[ ! -x "$INSTALL_DIR/venv/bin/python" ]]; then
-  python3 -m venv "$INSTALL_DIR/venv"
+  "$PY" -m venv "$INSTALL_DIR/venv"
 fi
 "$INSTALL_DIR/venv/bin/pip" install --upgrade pip wheel --quiet
 "$INSTALL_DIR/venv/bin/pip" install "$SRC_DIR" --quiet

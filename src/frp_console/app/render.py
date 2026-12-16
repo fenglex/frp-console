@@ -245,6 +245,9 @@ def cold_section(client: Client, frps: Frps) -> dict[str, Any]:
         "loginFailExit": False,
         "auth": {"method": "token", "token": frps.token},
         "log": {"to": "console", "level": "info"},
+        # Send the standard TLS ClientHello directly (do not send the frp custom first byte 0x17),
+        # to avoid DPI on the link recognizing the frp fingerprint and issuing an RST; users can override via client extended fields.
+        "transport": {"tls": {"disableCustomTLSFirstByte": True}},
         "webServer": {
             "addr": "127.0.0.1",
             "port": client.admin_port,

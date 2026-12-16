@@ -411,9 +411,27 @@ def client_view(settings: Settings, id_or_name) -> ClientView:
         tunnels = list(c.tunnels)
         last_push = s.scalar(select(Push).where(Push.client_id == c.id).order_by(Push.id.desc()).limit(1))
         latest = s.scalar(select(Snapshot).where(Snapshot.client_id == c.id).order_by(Snapshot.id.desc()).limit(1))
+        # 冷段重启判断的基准是客户端**正在运行**的配置（applied_hash 对应的快照），
+        # 而不是最新快照——否则 push 后客户端一次 reload 拿不到冷段新值也无人再要求重启。
+        applied_snap = None
+        if c.running_hash or c.applied_hash:
+            # 依次按「真正运行中的配置」(running_hash) → 「已应用的配置」(applied_hash) 查快照；
+            # reload 不改变运行中的冷段，所以重启判断必须以运行中为准。
+            for h in (c.running_hash, c.applied_hash):
+                if not h:
+                    continue
+                applied_snap = s.scalar(
+                    select(Snapshot)
+                    .where(Snapshot.client_id == c.id, Snapshot.sha256 == h)
+                    .order_by(Snapshot.id.desc())
+                    .limit(1)
+                )
+                if applied_snap:
+                    break
+        basis = applied_snap or latest
         rr, err = None, ""
         try:
-            rr = render(c, frps, tunnels, prev_cold_hash=latest.cold_hash if latest else None)
+            rr = render(c, frps, tunnels, prev_cold_hash=basis.cold_hash if basis else None)
         except RenderError as e:
             err = str(e)
         pending = bool(rr and rr.sha256 != c.desired_hash)
@@ -639,6 +657,7 @@ def ingest_report(
     status_json: str,
     frpc_version: str,
     repaired: bool,
+    running_hash: str = "",
 ) -> None:
     with write_lock, session_scope() as db:
         c = db.get(Client, client_id)
@@ -648,6 +667,8 @@ def ingest_report(
         last_applied = c.applied_hash or ""
         c.last_seen = now
         c.applied_hash = applied_hash or None
+        if running_hash:
+            c.running_hash = running_hash
         c.agent_version = frpc_version or ""
         if status_json:
             c.last_status_json = status_json

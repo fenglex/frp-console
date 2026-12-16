@@ -168,10 +168,12 @@ case "$CODE" in
        exit 1;;
 esac
 CUR_SHA=$(sha "$CFG")
+RESTART_FLAG=$(awk 'tolower($1)=="x-frp-restart:"{print $2; exit}' "$HDR" | tr -d '\r')
 
 report() { # $1 applied_hash $2 changed $3 verify_ok $4 reload_ok $5 repaired $6 error
   local args=(-X POST -fsS -m 10 -H "$AUTH" -H "X-Applied-Hash: $1" -H "X-Changed: $2"
               -H "X-Verify-Ok: $3" -H "X-Reload-Ok: $4" -H "X-Repaired: $5"
+              -H "X-Running-Hash: $(cat "$VAR_DIR/running.sha" 2>/dev/null)"
               -H "X-Frpc-Running: $RUNNING" -H "X-Frpc-Version: $FRPC_V")
   local err="${6:-}"
   [[ -n "$err" ]] && args+=(-H "X-Error-B64: $(b64 "$err")")
@@ -180,6 +182,19 @@ report() { # $1 applied_hash $2 changed $3 verify_ok $4 reload_ok $5 repaired $6
 }
 
 if [[ "$CODE" == "304" || "$NEW_SHA" == "$CUR_SHA" ]]; then
+  # 配置文本没变，但冷段语义可能变了（X-Frp-Restart=1）：正在跑的 frpc 用的还是旧冷段值，必须重启。
+  if [[ $RUNNING -eq 1 && "$RESTART_FLAG" == "1" ]]; then
+    say "cold change flagged on unchanged config -> restart frpc"
+    systemctl restart "frpc-$NAME.service" && RESTARTED=1 || RELOAD_OK=0
+    [[ $RESTARTED -eq 1 ]] && sha "$CFG" > "$VAR_DIR/running.sha" 2>/dev/null
+    sleep 1
+    systemctl is-active --quiet "frpc-$NAME.service" && RUNNING=1 || RUNNING=0
+    if [[ $RUNNING -eq 1 && -n "$ADMIN_PASSWORD" ]]; then
+      curl -fsS -m 5 -u "$ADMIN_USER:$ADMIN_PASSWORD" "http://127.0.0.1:$ADMIN_PORT/api/status" -o "$TMPD/status.json" 2>/dev/null \
+        && STATUS_BODY="$TMPD/status.json" || STATUS_BODY=""
+    fi
+    [[ $RESTARTED -eq 1 ]] && say "frpc restarted"
+  fi
   # nothing new; just tell the console we are alive (drift check happens server-side)
   report "$CUR_SHA" 0 1 1 0 ""
   exit 0
@@ -207,7 +222,6 @@ say "config updated: $PREV_SHA -> $(sha "$CFG")"
 
 # ---- 5. reload or (re)start frpc
 RELOAD_OK=1; RESTARTED=0
-RESTART_FLAG=$(awk 'tolower($1)=="x-frp-restart:"{print $2; exit}' "$HDR" | tr -d '\r')
 if [[ $RUNNING -eq 1 && "$RESTART_FLAG" != "1" ]]; then
   if ! "$FRPC_BIN" reload -c "$CFG" >"$TMPD/reload.out" 2>&1; then
     say "reload failed, fallback to restart: $(tr '\n' ' ' < "$TMPD/reload.out" | cut -c1-200)"
@@ -219,6 +233,7 @@ fi
 sleep 1
 systemctl is-active --quiet "frpc-$NAME.service" && RUNNING=1 || RUNNING=0
 [[ $RESTARTED -eq 1 ]] && say "frpc restarted"
+[[ $RESTARTED -eq 1 ]] && sha "$CFG" > "$VAR_DIR/running.sha" 2>/dev/null
 
 # ---- 6. re-read status after reload and report
 if [[ $RUNNING -eq 1 && -n "$ADMIN_PASSWORD" ]]; then

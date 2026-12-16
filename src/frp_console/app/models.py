@@ -62,6 +62,7 @@ class Client(Base):
     extra_json: Mapped[Text] = mapped_column(Text, nullable=False, default="{}")
     desired_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     applied_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    running_hash: Mapped[str] = mapped_column(Text, nullable=False, default="")
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     state: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
     state_detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
