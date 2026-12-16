@@ -4,7 +4,17 @@
 {% block content %}
 <div class="card">
   <div class="card-head"><h2>配置快照（{{ snaps|length }}）</h2>
-    <span class="muted small">每次成功下发都会存档完整 frpc.toml 与当时的隧道定义，可随时回滚。</span></div>
+    <div class="filters">
+      <form method="get" action="/snapshots" class="inline">
+        <select name="client_id">
+          <option value="0">全部客户端</option>
+          {% for c in clients %}<option value="{{ c.id }}" {{ 'selected' if f_client_id == c.id }}>{{ c.name }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm" type="submit">筛选</button>
+      </form>
+    </div>
+  </div>
+  <p class="muted small">每次成功下发都会存档完整 frpc.toml 与当时的隧道定义，可随时回滚。</p>
   <table>
     <tr><th>#</th><th>客户端</th><th>哈希</th><th>说明</th><th>操作人</th><th>时间</th><th></th></tr>
     {% for s in snaps %}

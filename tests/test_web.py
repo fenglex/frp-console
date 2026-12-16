@@ -100,6 +100,19 @@ def test_frps_version_in_footer_only(env, ui, admin):
     assert 'name="frps_id"' not in form
 
 
+def test_snapshot_filter_and_detail_has_no_rollback(env, ui, admin):
+    from frp_console.app import service
+    username, password = admin
+    client, _ = service.client_create(username, name="web1", frps_id=service.single_frps(env).id, frp_version="0.72.1")
+    _login(ui, username, password)
+    detail = ui.get(f"/clients/{client.id}").text
+    assert "回滚到历史版本" not in detail
+    snaps = ui.get(f"/snapshots?client_id={client.id}").text
+    assert "全部客户端" in snaps
+    assert f'<option value="{client.id}" selected>' in snaps
+    assert ui.get("/snapshots?client_id=999").status_code == 200
+
+
 def test_anonymous_redirects_to_login(ui):
     r = ui.get("/clients", follow_redirects=False)
     assert r.status_code in (302, 303) and r.headers["location"].startswith("/login")

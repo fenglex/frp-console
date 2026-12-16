@@ -69,33 +69,6 @@
 
 
 <div class="card">
-  <div class="card-head"><h2>回滚到历史版本</h2><span class="muted small">最近 {{ snaps|length }} 个快照</span></div>
-  {% if snaps %}
-  <table class="rowlist">
-    <tr><th>快照</th><th>时间</th><th>操作人</th><th>备注</th><th></th></tr>
-    {% for s in snaps %}
-    <tr>
-      <td><a href="/snapshots/{{ s.id }}">#{{ s.id }}</a>{% if s.rev is defined %} <span class="muted small">rev {{ s.rev }}</span>{% endif %}</td>
-      <td class="mono small">{{ s.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
-      <td>{{ s.created_by }}</td>
-      <td class="muted">{{ s.note or '—' }}</td>
-      <td class="row-actions">
-        <form method="post" action="/clients/{{ v.client.id }}/rollback" class="inline">
-          <input type="hidden" name="_csrf" value="{{ csrf }}">
-          <input type="hidden" name="snapshot_id" value="{{ s.id }}">
-          <button class="btn btn-sm" type="submit" data-confirm="回滚到快照 #{{ s.id }} 会恢复当时的隧道定义并立即重新下发，确认？">回滚</button>
-        </form>
-      </td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% else %}
-  <p class="muted">还没有快照，先下发一次配置。</p>
-  {% endif %}
-  <div class="muted small">快照只保存配置与当时的隧道定义；回滚=恢复定义+重新走一遍渲染→校验→下发。</div>
-</div>
-
-<div class="card">
   <div class="card-head"><h2>历史下发</h2></div>
   {% include "clients/history_table.html" %}
 </div>

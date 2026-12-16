@@ -223,9 +223,8 @@ def client_detail(request: Request, client_id: int, user: User = Depends(require
     view = service.client_view(settings, client_id)
     pushes = service.push_list(client_id, limit=10)
     acks = service.acks_for(client_id, limit=8)
-    snaps = service.snapshot_list(client_id, limit=6)
     return _render(request, user, "clients/detail.html", view=view, v=view, pushes=pushes, acks=acks,
-                   snaps=snaps, active="clients")
+                   active="clients")
 
 
 @router.get("/clients/{client_id}/panel", response_class=HTMLResponse)
@@ -435,10 +434,12 @@ async def tunnel_toggle(request: Request, client_id: int, tunnel_id: int, user: 
 
 # ====================================================================== snapshots
 @router.get("/snapshots", response_class=HTMLResponse)
-def snapshots_list(request: Request, user: User = Depends(require_page_user)):
-    snaps = service.snapshot_list(limit=200)
-    client_map = {c.id: c for c in service.client_list()}
-    return _render(request, user, "snapshots/list.html", snaps=snaps, client_map=client_map, active="snapshots")
+def snapshots_list(request: Request, user: User = Depends(require_page_user), client_id: int = 0):
+    snaps = service.snapshot_list(client_id or None, limit=200)
+    clients = service.client_list()
+    client_map = {c.id: c for c in clients}
+    return _render(request, user, "snapshots/list.html", snaps=snaps, clients=clients, client_map=client_map,
+                   f_client_id=client_id, active="snapshots")
 
 
 @router.get("/snapshots/{snapshot_id}", response_class=HTMLResponse)
