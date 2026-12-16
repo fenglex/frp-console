@@ -100,32 +100,29 @@ def serve(
 
 
 # ---------------------------------------------------------------------- frps
-@frps_app.command("list")
-def frps_list_cmd() -> None:
-    """列出 frps 实例。"""
-    rows = service.frps_list()
-    if not rows:
-        typer.echo("（无）")
-        return
-    for f in rows:
-        typer.echo(f"{f.id:<4} {f.name:<16} {f.addr}:{f.port}  frps_ver={f.version or '-'}  token…{f.token_hint or '-'}  clients={len(f.clients)}  {f.notes or ''}")
+@frps_app.command("show")
+def frps_show_cmd() -> None:
+    """显示单个 frps 服务端配置。"""
+    service.single_frps(_settings())
+    f = service.frps_list()[0]
+    tail = f.token[-4:] if f.token else "-"
+    typer.echo(f"{f.name}  {f.addr}:{f.port}  frps_ver={f.version or '-'}  token…{tail}  clients={len(f.clients)}")
 
 
-@frps_app.command("add")
-def frps_add(
-    name: str = typer.Option(..., help="名称"),
-    addr: str = typer.Option(..., help="地址"),
-    port: int = typer.Option(7000, help="bindPort"),
-    token: str = typer.Option("", help="token（留空随机生成）"),
-    notes: str = typer.Option(""),
-    version: str = typer.Option("", help="frps 版本，如 0.72.1"),
+@frps_app.command("set")
+def frps_set_cmd(
+    addr: str = typer.Option(None, help="服务器地址"),
+    port: int = typer.Option(None, help="bindPort"),
+    token: str = typer.Option(None, help="auth.token"),
+    version: str = typer.Option(None, help="frps 版本，如 0.72.1"),
 ) -> None:
-    """添加 frps 实例。"""
+    """修改单个 frps 服务端配置（通常由环境变量 FRP_CONSOLE_FRPS_* 管理）。"""
+    f = service.single_frps(_settings())
     try:
-        f = service.frps_create(_actor(), name=name, addr=addr, port=port, token=token, notes=notes, version=version)
+        service.frps_update(_actor(), f.id, addr=addr, port=port, token=token, version=version)
     except ServiceError as e:
         raise typer.Exit(_err(e))
-    typer.secho(f"已添加 frps {f.name}（id={f.id}）", fg=typer.colors.GREEN)
+    typer.secho("已更新（持久化前请同步 FRP_CONSOLE_FRPS_* 环境变量）", fg=typer.colors.GREEN)
 
 
 def _actor() -> str:
@@ -140,29 +137,6 @@ def _set_actor(name: str) -> None:
     _ACTOR.append(name)
 
 
-@frps_app.command("update")
-def frps_update_cmd(
-    target: str = typer.Argument(..., help="id 或名称"),
-    name: str = typer.Option(None), addr: str = typer.Option(None), port: int = typer.Option(None),
-    token: str = typer.Option(None), notes: str = typer.Option(None),
-    version: str = typer.Option(None, help="frps 版本，如 0.72.1"),
-) -> None:
-    try:
-        service.frps_update(_actor(), target, name=name, addr=addr, port=port, token=token, notes=notes, version=version)
-    except ServiceError as e:
-        raise typer.Exit(_err(e))
-    typer.secho("已更新", fg=typer.colors.GREEN)
-
-
-@frps_app.command("delete")
-def frps_delete_cmd(target: str = typer.Argument(...), force: bool = typer.Option(False, "--force", "-f")) -> None:
-    try:
-        service.frps_delete(_actor(), target)
-    except ServiceError as e:
-        raise typer.Exit(_err(e))
-    typer.secho("已删除", fg=typer.colors.GREEN)
-
-
 # ---------------------------------------------------------------------- client
 @client_app.command("list")
 def client_list_cmd() -> None:
@@ -174,7 +148,7 @@ def client_list_cmd() -> None:
 @client_app.command("add")
 def client_add(
     name: str = typer.Option(...),
-    frps: str = typer.Option(..., "--frps", help="frps id 或名称"),
+    frps: str = typer.Option("", "--frps", help="frps id 或名称（单 frps 部署可省略）"),
     frp_version: str = typer.Option(..., help="如 0.72.1（需先 frp fetch 该版本）"),
     os_arch: str = typer.Option("linux_amd64"),
     grp: str = typer.Option("default"),
@@ -183,7 +157,8 @@ def client_add(
 ) -> None:
     """新建客户端；打印一次性 token 与安装命令。"""
     try:
-        client, token = service.client_create(_actor(), name=name, frps_id=service.frps_get(frps).id,
+        frps_id = service.frps_get(frps).id if frps else service.single_frps(_settings()).id
+        client, token = service.client_create(_actor(), name=name, frps_id=frps_id,
                                               grp=grp, frp_version=frp_version, os_arch=os_arch,
                                               admin_port=admin_port, notes=notes)
     except ServiceError as e:

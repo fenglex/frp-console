@@ -17,7 +17,8 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
 
 ## 功能
 
-- **frps 实例管理**：地址 / bindPort / token，doctor 做 TCP 可达性检查；同 frps 内
+- **单个 frps**：控制台只对接一个 frps 服务端，地址 / bindPort / token / 版本通过
+  `FRP_CONSOLE_FRPS_*` 环境变量配置（首次启动写入数据库）；doctor 做 TCP 可达性检查；
   remotePort 唯一性在数据库层强制。
 - **客户端管理**：名称、分组、frp 版本、admin 端口/账号密码；拉取 token 只存哈希；
   一键接入脚本（curl | bash）装好 frpc + agent + systemd 单元，幂等可重装。
@@ -34,8 +35,8 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
 - **单账号**：只有一个 admin 账号（首次启动创建 admin/admin，登录后可改密）；
   scrypt 密码哈希；会话 cookie + per-session CSRF；登录失败锁定。
 - **版本与回滚**：每客户端固定保留最近 `FRP_CONSOLE_SNAPSHOT_KEEP`（默认 10）个
-  配置快照，可在 UI/CLI 里回滚到任意保留版本；总览页展示各客户端 frpc 版本与
-  frps 版本，心跳时间显示完整日期+时分秒。
+  配置快照，可在 UI/CLI 里回滚到任意保留版本；客户端列表展示 frpc 版本，frps 版本
+  显示在页面页脚，心跳时间显示完整日期+时分秒。
 - **frp 发行包**：从 GitHub Release 下载（校验 sha256）或离线 `frp import`；客户端
   安装时按 os/arch/version 从服务端下载对应二进制。
 
@@ -66,7 +67,7 @@ frp-console frp list / frp fetch / frp import <tar.gz> / doctor
 
 ## 客户端一键接入
 
-1. 面板「客户端」→ 新建（选 frps、版本、admin 端口）→ 页面给出一条命令；
+1. 面板「客户端」→ 新建（选版本、admin 端口）→ 页面给出一条命令；
 2. 到目标机器（root）执行，例如：
 
 ```bash
@@ -84,16 +85,25 @@ SELinux Enforcing 的机器上，如果 frpc 连接 frps 的端口被拒
 ## frps 从哪来？
 
 frp-console 不部署 frps——frps 按原有方式自行安装运行（ systemd / 裸进程 / k8s 均可）。
-面板「frps 实例」页把已有 frps 的地址与 token 登记进来即可；一个 frp-console 可管多个
-frps，一个 frps 也可被多个 frp-console 分管不同的客户端（token 相同即可）。
+一个 frp-console 对接一个 frps，在控制台的 `console.env` 里配置：
+
+```
+FRP_CONSOLE_FRPS_ADDR=1.2.3.4        # 客户端可访问的 frps 地址
+FRP_CONSOLE_FRPS_PORT=7000           # frps bindPort
+FRP_CONSOLE_FRPS_TOKEN=xxxx          # 必须与 frps.toml 的 auth.token 一致
+FRP_CONSOLE_FRPS_VERSION=0.72.1      # 显示在页脚
+```
+
+`install-server.sh` 对应参数：`--frps-addr --frps-port --frps-token --frps-version`；
+`frp-console frps show|set` 可查看/修改（环境变量非空时以环境变量为准）。
 
 ## CLI 速查
 
 ```
 frp-console init [--yes]                       # 初始化（建库、建管理员）
 frp-console serve [--host] [--port]            # 前台运行（systemd 用的是它）
-frp-console frps add <name> <addr> --port N --token T
-frp-console client add <name> --frps local --version 0.72.1 [--print-token]
+frp-console frps show|set [--addr A] [--port N] [--token T] [--version V]
+frp-console client add <name> --version 0.72.1 [--frps local] [--print-token]
 frp-console tunnel add <client> ssh --type tcp --local-port 22 --remote-port 16022
 frp-console push <client> [--note ...]         # 手动发布（平时 agent 自动同步，可不 push）
 frp-console verify <client>                    # 立即用 frpc verify 校验 desired

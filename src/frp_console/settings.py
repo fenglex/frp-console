@@ -55,6 +55,12 @@ class Settings:
     ack_keep: int = 60
     # Keep at most this many config snapshots per client (rollback history).
     snapshot_keep: int = 10
+    # Single frps server (there is exactly one). Seeded into the DB on first
+    # use; any non-empty environment value overrides the stored one.
+    frps_addr: str = ""
+    frps_port: int = 0  # 0 = unset (row/default 7000)
+    frps_token: str = ""
+    frps_version: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -97,4 +103,8 @@ def load_settings(data_dir: Path | str | None = None) -> Settings:
         login_max_failures=_env_int("FRP_CONSOLE_LOGIN_MAX_FAILURES", 5),
         login_lock_seconds=_env_int("FRP_CONSOLE_LOGIN_LOCK_SECONDS", 600),
         snapshot_keep=_env_int("FRP_CONSOLE_SNAPSHOT_KEEP", 10),
+        frps_addr=os.environ.get("FRP_CONSOLE_FRPS_ADDR", "").strip(),
+        frps_port=_env_int("FRP_CONSOLE_FRPS_PORT", 0),
+        frps_token=os.environ.get("FRP_CONSOLE_FRPS_TOKEN", "").strip(),
+        frps_version=os.environ.get("FRP_CONSOLE_FRPS_VERSION", "").strip(),
     )

@@ -3,7 +3,7 @@
 {% block title %}{{ v.client.name }} · frp-console{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h2>{{ v.client.name }} <span class="muted">· {{ v.client.grp }} · {{ v.frps.name if v.frps }} · frpc v{{ v.client.frp_version }}/{{ v.client.os_arch }}</span> {{ m.badge(v.state_label()) }}</h2>
+  <h2>{{ v.client.name }} <span class="muted">· {{ v.client.grp }} · frpc v{{ v.client.frp_version }}/{{ v.client.os_arch }}</span> {{ m.badge(v.state_label()) }}</h2>
   <div class="actions">
     
     <form method="post" action="/clients/{{ v.client.id }}/push" class="inline">

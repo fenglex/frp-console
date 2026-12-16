@@ -24,12 +24,11 @@
   </div>
   {% if views %}
   <table class="rowlist">
-    <tr><th>名称</th><th>分组</th><th>frps</th><th>frp 版本</th><th>状态</th><th>详情</th><th>隧道</th><th>期望哈希</th><th>心跳</th></tr>
+    <tr><th>名称</th><th>分组</th><th>frp 版本</th><th>状态</th><th>详情</th><th>隧道</th><th>期望哈希</th><th>心跳</th></tr>
     {% for v in views %}
     <tr>
       <td><a href="/clients/{{ v.client.id }}">{{ v.client.name }}</a></td>
       <td>{{ v.client.grp }}</td>
-      <td>{{ v.frps.name if v.frps else '—' }}</td>
       <td>v{{ v.client.frp_version }}</td>
       <td>{{ m.badge(v.state_label()) }}</td>
       <td class="muted detail-cell">{{ v.state_detail or '' }}</td>

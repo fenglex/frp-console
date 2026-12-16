@@ -14,7 +14,6 @@
     <nav>
       <a href="/" class="{{ 'on' if active == 'dashboard' }}">总览</a>
       <a href="/clients" class="{{ 'on' if active == 'clients' }}">客户端</a>
-      <a href="/frps" class="{{ 'on' if active == 'frps' }}">frps</a>
       <a href="/snapshots" class="{{ 'on' if active == 'snapshots' }}">快照</a>
     </nav>
     <div class="topbar-user">
@@ -29,7 +28,7 @@
   {% if flash %}<div class="banner banner-{{ flash[1] }}">{{ flash[0] }}</div>{% endif %}
   {% block content %}{% endblock %}
 </main>
-<footer class="wrap foot muted">frp-console {{ version or '' }} · 文件即真相 · 控制面仅下发与核对，不参与流量转发</footer>
+<footer class="wrap foot muted">frp-console {{ version or '' }}{% if frps and frps.version %} · frps v{{ frps.version }}{% endif %} · 文件即真相 · 控制面仅下发与核对，不参与流量转发</footer>
 <script src="/static/app.js?v=4" defer></script>
 </body>
 </html>

@@ -114,6 +114,12 @@ def base_context(request: Request, user: User | None, **extra: Any) -> dict:
         "flash": flash_pop(request),
         "active": "",
     }
+    try:
+        from ..app import service
+
+        ctx["frps"] = service.single_frps(load_settings())
+    except Exception:  # noqa: BLE001 - footer must never break a page
+        ctx["frps"] = None
     ctx.update(extra)
     return ctx
 

@@ -171,18 +171,16 @@ def clients_list(request: Request, user: User = Depends(require_page_user), stat
     if grp:
         views = [v for v in views if v.client.grp == grp]
     grps = sorted({v.client.grp for v in service.all_client_views(settings)})
-    frps_list = service.frps_list()
-    return _render(request, user, "clients/list.html", views=views, grps=grps, frps_list=frps_list,
+    return _render(request, user, "clients/list.html", views=views, grps=grps,
                    f_state=state, f_grp=grp, active="clients")
 
 
 @router.get("/clients/new", response_class=HTMLResponse)
 def client_new_page(request: Request, user: User = Depends(require_page_user)):
-    frps_list = service.frps_list()
+    settings = load_settings()
+    frps = service.single_frps(settings)
     versions = sorted(service_installed_versions(), reverse=True)
-    if not frps_list:
-        return _redirect("请先添加 frps 实例", "error", "/frps", request)
-    return _render(request, user, "clients/form.html", client=None, frps_list=frps_list,
+    return _render(request, user, "clients/form.html", client=None, frps=frps,
                    versions=versions, os_archs=_OS_ARCHS, error="", active="clients")
 
 
@@ -193,16 +191,16 @@ async def client_new_submit(request: Request, user: User = Depends(require_opera
     try:
         row, token = service.client_create(
             user.username,
-            name=str(form.get("name", "")), frps_id=int(form.get("frps_id", 0) or 0),
+            name=str(form.get("name", "")),
+            frps_id=int(form.get("frps_id", 0) or 0) or service.single_frps(settings).id,
             grp=str(form.get("grp", "default")), frp_version=str(form.get("frp_version", "")),
             os_arch=str(form.get("os_arch", "linux_amd64")), admin_port=int(form.get("admin_port", 7400) or 7400),
             admin_user=str(form.get("admin_user", "frpadmin")), extra_json=str(form.get("extra_json", "{}") or "{}"),
             notes=str(form.get("notes", "")),
         )
     except ServiceError as e:
-        frps_list = service.frps_list()
         detail = f"（{e.detail}）" if e.detail else ""
-        return _render(request, user, "clients/form.html", client=None, frps_list=frps_list,
+        return _render(request, user, "clients/form.html", client=None, frps=service.single_frps(settings),
                        versions=sorted(service_installed_versions(), reverse=True), os_archs=_OS_ARCHS,
                        error=e.message + detail, form_data=dict(form), active="clients")
     return RedirectResponse(f"/clients/{row.id}/created?token={quote(token)}", status_code=303)
@@ -246,7 +244,7 @@ def client_panel(request: Request, client_id: int, user: User = Depends(require_
 def client_edit_page(request: Request, client_id: int, user: User = Depends(require_page_user)):
     settings = load_settings()
     view = service.client_view(settings, client_id)
-    return _render(request, user, "clients/form.html", client=view.client, frps_list=service.frps_list(),
+    return _render(request, user, "clients/form.html", client=view.client, frps=service.single_frps(settings),
                    versions=sorted(service_installed_versions(), reverse=True), os_archs=_OS_ARCHS, error="", active="clients")
 
 
@@ -435,7 +433,7 @@ async def tunnel_toggle(request: Request, client_id: int, tunnel_id: int, user: 
         ("隧道已启用；下发后生效" if enable else "隧道已停用；下发后生效"), "ok", f"/clients/{client_id}", request)
 
 
-# ====================================================================== frps instances
+# ====================================================================== snapshots
 @router.get("/snapshots", response_class=HTMLResponse)
 def snapshots_list(request: Request, user: User = Depends(require_page_user)):
     snaps = service.snapshot_list(limit=200)
@@ -448,41 +446,6 @@ def snapshots_detail(request: Request, snapshot_id: int, user: User = Depends(re
     snap = service.snapshot_get(snapshot_id)
     client = service.client_get(snap.client_id)
     return _render(request, user, "snapshots/detail.html", snap=snap, client=client, active="snapshots")
-
-
-# ====================================================================== frps instances
-@router.get("/frps", response_class=HTMLResponse)
-def frps_page(request: Request, user: User = Depends(require_page_user)):
-    return _render(request, user, "frps.html", rows=service.frps_list(), active="frps", error="")
-
-
-@router.post("/frps")
-async def frps_submit(request: Request, user: User = Depends(require_admin)):
-    form = await _form(request)
-    fid = str(form.get("id", "")).strip()
-
-    def call():
-        if fid:
-            return service.frps_update(user.username, int(fid), name=str(form.get("name", "")).strip() or None,
-                                       addr=str(form.get("addr", "")).strip() or None,
-                                       port=int(form.get("port", 7000) or 7000),
-                                       token=str(form.get("token", "")), notes=str(form.get("notes", "")),
-                                       version=str(form.get("version", "")))
-        return service.frps_create(user.username, name=str(form.get("name", "")).strip(), addr=str(form.get("addr", "")).strip(),
-                                   port=int(form.get("port", 7000) or 7000), token=str(form.get("token", "")), notes=str(form.get("notes", "")),
-                                   version=str(form.get("version", "")))
-    return _svc(call, request, user, "/frps") or _redirect("frps 已保存", "ok", "/frps", request)
-
-
-@router.post("/frps/{frps_id}/delete")
-async def frps_delete_submit(request: Request, frps_id: int, user: User = Depends(require_admin)):
-    form = await _form(request)
-    if not str(form.get("note", "")).strip():
-        return _redirect("请填写操作原因后再执行删除", "error", "/frps", request)
-
-    def call():
-        return service.frps_delete(user.username, frps_id)
-    return _svc(call, request, user, "/frps") or _redirect("frps 已删除", "ok", "/frps", request)
 
 
 # ====================================================================== install script

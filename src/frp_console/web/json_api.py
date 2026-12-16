@@ -36,7 +36,7 @@ def healthz(settings: Settings = Depends(get_settings)):
 # ------------------------------------------------------------------ clients
 class ClientIn(BaseModel):
     name: str
-    frps_id: int
+    frps_id: int = 0  # 0/缺省 = 单 frps 服务端
     frp_version: str
     grp: str = "default"
     os_arch: str = "linux_amd64"
@@ -60,8 +60,11 @@ def api_clients(user: User = Depends(get_user)):
 
 @router.post("/clients")
 def api_client_create(body: ClientIn, user: User = Depends(require_operator)):
+    data = body.model_dump()
+    if not data.get("frps_id"):
+        data["frps_id"] = service.single_frps(get_settings()).id
     try:
-        row, token = service.client_create(user.username, **body.model_dump())
+        row, token = service.client_create(user.username, **data)
     except service.ServiceError as e:
         raise _err(e)
     return {"id": row.id, "name": row.name, "token": token, "note": "token 仅此一次展示"}
@@ -195,30 +198,6 @@ def api_snapshot(snapshot_id: int, user: User = Depends(get_user)):
     s = service.snapshot_get(snapshot_id)
     return {"id": s.id, "client_id": s.client_id, "rev": s.rev, "sha256": s.sha256, "config_text": s.config_text,
             "created_by": s.created_by, "created_at": s.created_at.isoformat(sep=" "), "note": s.note}
-
-
-# ------------------------------------------------------------------ frps
-class FrpsIn(BaseModel):
-    name: str
-    addr: str
-    port: int = 7000
-    token: str = ""
-    notes: str = ""
-    version: str = ""
-
-
-@router.get("/frps")
-def api_frps(user: User = Depends(get_user)):
-    return [{"id": f.id, "name": f.name, "addr": f.addr, "port": f.port, "notes": f.notes, "version": f.version, "clients": len(f.clients)} for f in service.frps_list()]
-
-
-@router.post("/frps")
-def api_frps_create(body: FrpsIn, user: User = Depends(require_admin)):
-    try:
-        row = service.frps_create(user.username, **body.model_dump())
-    except service.ServiceError as e:
-        raise _err(e)
-    return {"id": row.id, "name": row.name}
 
 
 @router.get("/metrics")

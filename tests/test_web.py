@@ -82,6 +82,24 @@ def test_tunnel_form_has_type_docs(env, ui, admin):
         assert doc["summary"][:12] in html, key
 
 
+def test_frps_version_in_footer_only(env, ui, admin):
+    """单 frps：版本显示在页脚，客户端列表不再出现 frps 列，/frps 页面已移除。"""
+    from frp_console.app import service
+    username, password = admin
+    frps = service.single_frps(env)
+    service.frps_update(username, frps.id, addr="203.0.113.9", port=443, version="0.72.1")
+    _login(ui, username, password)
+    html = ui.get("/").text
+    assert "frps v0.72.1" in html
+    assert ">frps</a>" not in html  # nav entry gone
+    assert "<th>frps</th>" not in html
+    assert ui.get("/frps").status_code == 404
+    # client form shows the single server address, no selection dropdown
+    form = ui.get("/clients/new").text
+    assert "203.0.113.9:443" in form
+    assert 'name="frps_id"' not in form
+
+
 def test_anonymous_redirects_to_login(ui):
     r = ui.get("/clients", follow_redirects=False)
     assert r.status_code in (302, 303) and r.headers["location"].startswith("/login")

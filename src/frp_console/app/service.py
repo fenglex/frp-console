@@ -44,22 +44,56 @@ class ServiceError(Exception):
 
 # ====================================================================== bootstrap
 def bootstrap(settings: Settings) -> tuple[str, str] | None:
-    """Create dirs + schema; create the fixed admin account when the user table is empty.
+    """Create dirs + schema; create the fixed admin account when the user table is empty
+    and make sure the single frps row exists (seeded from FRP_CONSOLE_FRPS_*).
     Returns (username, password) only on the very first run."""
     settings.ensure_dirs()
     from .db import init_db, init_engine
 
     init_engine(settings.db_path)
     init_db()
+    created = None
     with write_lock, session_scope() as db:
-        if db.scalar(select(func.count(User.id))):
-            return None
-        username, password = "admin", "admin"
-        db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=False))
-        return username, password
+        if not db.scalar(select(func.count(User.id))):
+            username, password = "admin", "admin"
+            db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=False))
+            created = (username, password)
+    single_frps(settings)
+    return created
 
 
 # ====================================================================== frps
+# There is exactly one frps server. Its single row is seeded from
+# FRP_CONSOLE_FRPS_* on first use, and any non-empty env value overrides the row
+# (so the deployment config, not a UI form, is the source of truth).
+def single_frps(settings: Settings | None = None) -> Frps:
+    with write_lock, session_scope() as db:
+        row = db.scalar(select(Frps).order_by(Frps.id).limit(1))
+        if row is None:
+            row = Frps(
+                name="frps",
+                addr=(settings.frps_addr if settings else "") or "127.0.0.1",
+                port=int(settings.frps_port if settings and settings.frps_port else 7000),
+                token=(settings.frps_token if settings else "") or "",
+                version=(settings.frps_version if settings else "") or "",
+                notes="",
+            )
+            db.add(row)
+            db.flush()
+            return row
+        if settings is not None:
+            if settings.frps_addr and row.addr != settings.frps_addr:
+                row.addr = settings.frps_addr
+            if settings.frps_port and row.port != settings.frps_port:
+                row.port = int(settings.frps_port)
+            if settings.frps_token and row.token != settings.frps_token:
+                row.token = settings.frps_token
+            if settings.frps_version and row.version != settings.frps_version:
+                row.version = settings.frps_version
+            db.flush()
+        return row
+
+
 def frps_list(db=None) -> list[Frps]:
     from sqlalchemy.orm import selectinload
 

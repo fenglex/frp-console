@@ -4,6 +4,8 @@
 #
 #   bash deploy/install-server.sh [--src /path/to/frp] [--port 18000] [--url http://1.2.3.4:18000]
 #                                 [--data-dir /var/lib/frp-console] [--no-fetch-frp]
+#                                 [--frps-addr 1.2.3.4] [--frps-port 7000] [--frps-token TOKEN]
+#                                 [--frps-version 0.72.1]
 #
 # 步骤：检查依赖 → 建 venv 并安装本包 → 写环境文件 → 初始化数据库（建管理员，
 # 打印一次性初始密码）→ 装 systemd 服务并启动 → 健康检查 → （可选）预取 frp 发行包。
@@ -19,6 +21,10 @@ HOST=0.0.0.0
 PUBLIC_URL=""
 FETCH_FRP=1
 FRP_VERSION="0.72.1"
+FRPS_ADDR=""
+FRPS_PORT=7000
+FRPS_TOKEN=""
+FRPS_VERSION="$FRP_VERSION"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,7 +33,11 @@ while [[ $# -gt 0 ]]; do
     --host) HOST="${2:?}"; shift 2 ;;
     --url) PUBLIC_URL="${2:?}"; shift 2 ;;
     --data-dir) DATA_DIR="${2:?}"; shift 2 ;;
-    --frp-version) FRP_VERSION="${2:?}"; shift 2 ;;
+    --frp-version) FRP_VERSION="${2:?}"; FRPS_VERSION="${2:?}"; shift 2 ;;
+    --frps-addr) FRPS_ADDR="${2:?}"; shift 2 ;;
+    --frps-port) FRPS_PORT="${2:?}"; shift 2 ;;
+    --frps-token) FRPS_TOKEN="${2:?}"; shift 2 ;;
+    --frps-version) FRPS_VERSION="${2:?}"; shift 2 ;;
     --no-fetch-frp) FETCH_FRP=0; shift ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
@@ -78,7 +88,12 @@ FRP_CONSOLE_LISTEN_HOST=$HOST
 FRP_CONSOLE_LISTEN_PORT=$PORT
 FRP_CONSOLE_SESSION_IDLE_MINUTES=30
 FRP_CONSOLE_OFFLINE_AFTER=90
-# 管理段口令等敏感信息默认走数据库；此文件不含口令，仍保持 600
+FRP_CONSOLE_FRPS_ADDR=$FRPS_ADDR
+FRP_CONSOLE_FRPS_PORT=$FRPS_PORT
+FRP_CONSOLE_FRPS_TOKEN=$FRPS_TOKEN
+FRP_CONSOLE_FRPS_VERSION=$FRPS_VERSION
+# 单 frps 部署：FRP_CONSOLE_FRPS_ADDR 为控制台生成的客户端配置里的 frps 地址
+# （公网可达 IP/域名）；FRP_CONSOLE_FRPS_TOKEN 必须与 frps.toml 的 auth.token 一致
 EOF
 chmod 600 "$INSTALL_DIR/console.env"
 
