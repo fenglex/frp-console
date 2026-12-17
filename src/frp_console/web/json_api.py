@@ -29,14 +29,14 @@ def api_whoami(user: User = Depends(require_user)):
 
 @router.get("/healthz")
 def healthz(settings: Settings = Depends(get_settings)):
-    """Liveness + quick integrity (no auth: bind 127.0.0.1 or protect via reverse proxy)."""
-    ok, detail = True, ""
+    """Liveness (no auth). The exception text is not returned: it can contain DB paths."""
     try:
         service.client_count()
-    except Exception as e:  # noqa: BLE001
-        ok, detail = False, str(e)
-    if not ok:
-        return {"status": "degraded", "detail": detail}
+    except Exception:  # noqa: BLE001
+        import traceback
+
+        traceback.print_exc()
+        return {"status": "degraded", "detail": "database unavailable"}
     return {"status": "ok"}
 
 

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import typer
+from sqlalchemy import select
 
 from . import __version__
 from .app import service
@@ -76,29 +77,73 @@ def init(
     result = service.bootstrap(settings)
     typer.secho("数据库已就绪。", fg=typer.colors.GREEN)
     if result:
-        typer.secho(f"管理员账号：{result[0]} / {result[1]}（请登录后立即修改密码）", fg=typer.colors.YELLOW, bold=True)
+        typer.secho("管理员账号：{} / {}".format(*result), fg=typer.colors.YELLOW, bold=True)
+        typer.secho("这是随机生成的初始密码，只显示这一次；首次登录会强制修改。忘了可用 `frp-console passwd` 重置。", fg=typer.colors.YELLOW)
     versions = sorted({r["version"] for r in service.frp_list(settings) if r["frpc"]})
     if versions:
         typer.echo(f"已导入 frp 发行包：{', '.join(versions)}")
 
 
 @app.command()
+def passwd(
+    password: str = typer.Option(None, help="新密码（省略则交互输入，不回显）"),
+) -> None:
+    """重置管理员密码（服务器 shell 上执行；重置后所有已登录会话失效）。"""
+    from .app.models import User
+
+    settings = _settings()
+    with service.session_scope() as s:
+        row = s.scalar(select(User).where(User.username == "admin"))
+        if row is None:
+            typer.secho("错误：管理员不存在，请先执行 frp-console init", fg=typer.colors.RED, err=True)
+            raise typer.Exit(2)
+        user_id = row.id
+    if not password:
+        import getpass
+
+        password = getpass.getpass("新密码（至少 8 位）：")
+        if password != getpass.getpass("再输一遍："):
+            typer.secho("错误：两次输入不一致", fg=typer.colors.RED, err=True)
+            raise typer.Exit(2)
+    try:
+        service.user_set_password("cli:passwd", user_id, password)
+    except ServiceError as e:
+        raise typer.Exit(_err(e))
+    typer.secho("密码已重置，所有已登录会话已退出。", fg=typer.colors.GREEN)
+
+
+@app.command()
 def serve(
     host: str = typer.Option(None, help="监听地址（默认取配置）"),
-    port: int = typer.Option(None, help="监听端口（默认取配置）"),
+    port: str = typer.Option(None, help="监听端口（默认取配置）"),
     workers: int = typer.Option(1, help="进程数（保持 1，除非你清楚多进程的锁语义）"),
+    tls_cert: Path = typer.Option(None, "--tls-cert", help="TLS 证书（PEM，含中间证书）；也可用 FRP_CONSOLE_TLS_CERTFILE"),
+    tls_key: Path = typer.Option(None, "--tls-key", help="TLS 私钥（PEM）；也可用 FRP_CONSOLE_TLS_KEYFILE"),
 ) -> None:
-    """启动控制台 Web 服务（含 agent API）。"""
+    """启动控制台 Web 服务（含 agent API）。证书就绪时自动以 https 提供服务。"""
     import os
 
+    settings = load_settings()
     host = host or os.environ.get("FRP_CONSOLE_LISTEN_HOST", "0.0.0.0")
-    port = port or int(os.environ.get("FRP_CONSOLE_LISTEN_PORT", "18000"))
+    port = port or os.environ.get("FRP_CONSOLE_LISTEN_PORT", "18000")
+    cert = str(tls_cert) if tls_cert else settings.tls_certfile
+    key = str(tls_key) if tls_key else settings.tls_keyfile
+    if bool(cert) != bool(key):
+        typer.secho("错误：--tls-cert 与 --tls-key 必须同时提供", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2)
+    if cert and not (Path(cert).is_file() and Path(key).is_file()):
+        typer.secho(f"错误：证书文件不存在：{cert} / {key}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2)
+    if cert:
+        os.environ["FRP_CONSOLE_TLS_CERTFILE"], os.environ["FRP_CONSOLE_TLS_KEYFILE"] = cert, key  # the app reads them
+    scheme = "https" if cert else "http"
     import uvicorn
 
     from .main import create_app
 
-    typer.echo(f"frp-console {__version__} listening on http://{host}:{port}")
-    uvicorn.run(create_app(), host=host, port=port, workers=workers, log_level="info")
+    typer.echo(f"frp-console {__version__} listening on {scheme}://{host}:{port}")
+    uvicorn.run(create_app(), host=host, port=int(port), workers=workers, log_level="info",
+                ssl_certfile=cert or None, ssl_keyfile=key or None)
 
 
 # ---------------------------------------------------------------------- frps

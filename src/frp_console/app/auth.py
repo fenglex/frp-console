@@ -11,8 +11,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import secrets
+import threading
+import time
 from datetime import timedelta
+from functools import lru_cache
 
 from sqlalchemy import select
 
@@ -20,13 +24,21 @@ from .models import Session as DbSession
 from .models import User, utcnow
 
 COOKIE_NAME = "frpc_session"
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
+# scrypt N=2^16, r=8, p=1: 64 MiB per hash, well above OWASP's N=2^15 minimum; only paid at login
+# and password change. maxmem must be raised because OpenSSL's default cap is 32 MiB.
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**16, 8, 1
+_SCRYPT_MAXMEM = 256 * 1024 * 1024
+log = logging.getLogger("frp_console.auth")
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=_SCRYPT_MAXMEM)
 
 
 # ---------------------------------------------------------------- passwords
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    dk = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
     return "scrypt$%d$%d$%d$%s$%s" % (
         _SCRYPT_N,
         _SCRYPT_R,
@@ -41,12 +53,36 @@ def verify_password(password: str, stored: str) -> bool:
         algo, n, r, p, salt_hex, hash_b64 = stored.split("$")
         if algo != "scrypt":
             return False
-        dk = hashlib.scrypt(
-            password.encode(), salt=bytes.fromhex(salt_hex), n=int(n), r=int(r), p=int(p), dklen=32
-        )
+        n, r, p = int(n), int(r), int(p)
+        if not (1024 <= n <= 2**20 and 1 <= r <= 32 and 1 <= p <= 8):  # refuse absurd parameters from a tampered row
+            return False
+        dk = _scrypt(password, bytes.fromhex(salt_hex), n, r, p)
         return hmac.compare_digest(base64.b64encode(dk).decode(), hash_b64)
     except (ValueError, TypeError):
         return False
+
+
+@lru_cache(maxsize=1)
+def dummy_hash() -> str:
+    """A valid hash of an unused password. Verify against it when the username does not exist so a
+    login attempt costs the same scrypt time either way (no account enumeration by latency)."""
+    return hash_password("dummy-password-for-timing")
+
+
+def password_needs_rehash(stored: str) -> bool:
+    """True when the stored hash uses weaker parameters than the current ones."""
+    try:
+        algo, n, r, p, _salt, _hash = stored.split("$")
+    except ValueError:
+        return True
+    return (algo, int(n), int(r), int(p)) != ("scrypt", _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+
+
+# Fixed hash of a random value: verified against when the username does not exist so that
+# the response time does not reveal whether an account exists.
+@lru_cache(maxsize=1)
+def dummy_hash() -> str:
+    return hash_password(secrets.token_urlsafe(16))
 
 
 # ---------------------------------------------------------------- tokens
@@ -126,34 +162,71 @@ def purge_expired_sessions(db) -> int:
     return len(stale)
 
 
-# ---------------------------------------------------------------- lockout
-class LoginLockout:
-    """In-memory per-username failure counter (single-process service)."""
+# ---------------------------------------------------------------- login throttle
+class LoginThrottle:
+    """Brute-force protection that never locks the account (there is one admin; locking it
+    would let anyone keep the operator out with five requests per interval).
+
+    - Per source IP: after `max_failures` failures within `window` seconds, requests from that
+      IP are refused for `window` seconds (`retry_after` > 0). Other IPs are unaffected.
+    - Global: every failure adds a short delay (0.5 s doubling, capped at 5 s) to every login
+      attempt, which slows distributed guessing; cleared by a successful login.
+    - Bounded memory: expired entries are pruned on every call and the IP table is capped.
+    """
+
+    MAX_IPS = 10_000
+    MAX_DELAY = 5.0
 
     def __init__(self) -> None:
         self._fails: dict[str, list[float]] = {}
-        self._locked_until: dict[str, float] = {}
+        self._blocked: dict[str, float] = {}
+        self._global: list[float] = []
+        self._lock = threading.Lock()
 
-    def is_locked(self, username: str) -> float:
-        """Return remaining lock seconds (0 when not locked)."""
-        import time
+    @staticmethod
+    def _recent(times: list[float], now: float, window: float) -> list[float]:
+        return [t for t in times if now - t < window]
 
-        until = self._locked_until.get(username, 0.0)
-        return max(0.0, until - time.time())
+    def _prune(self, now: float, window: float) -> None:
+        self._fails = {k: v for k, v in self._fails.items() if v}
+        self._blocked = {k: until for k, until in self._blocked.items() if until > now}
+        self._global = self._recent(self._global, now, window)
+        if len(self._fails) >= self.MAX_IPS:  # evict before the caller inserts the new entry
+            oldest = sorted(self._fails, key=lambda k: self._fails[k][0] if self._fails[k] else 0)
+            for k in oldest[: len(self._fails) - self.MAX_IPS + 1]:
+                self._fails.pop(k, None)
+                self._blocked.pop(k, None)
 
-    def record_failure(self, username: str, max_failures: int, lock_seconds: int) -> bool:
-        import time
+    def retry_after(self, ip: str) -> float:
+        """Seconds this IP must wait before trying again (0 = go ahead)."""
+        with self._lock:
+            return max(0.0, self._blocked.get(ip, 0.0) - time.time())
 
-        now = time.time()
-        recent = [t for t in self._fails.get(username, []) if now - t < lock_seconds]
-        recent.append(now)
-        self._fails[username] = recent
-        if len(recent) >= max_failures:
-            self._locked_until[username] = now + lock_seconds
-            self._fails[username] = []
-            return True
-        return False
+    def delay(self) -> float:
+        """Penalty sleep for the next attempt, from the global failure history."""
+        with self._lock:
+            n = len(self._recent(self._global, time.time(), 600))
+            return min(0.5 * (2 ** (n - 1)), self.MAX_DELAY) if n else 0.0
 
-    def reset(self, username: str) -> None:
-        self._fails.pop(username, None)
-        self._locked_until.pop(username, None)
+    def record_failure(self, ip: str, max_failures: int, window: int) -> bool:
+        """Returns True when this failure puts the IP on the refuse list."""
+        with self._lock:
+            now = time.time()
+            self._prune(now, window)
+            recent = self._recent(self._fails.get(ip, []), now, window) + [now]
+            self._fails[ip] = recent
+            self._global.append(now)
+            if len(recent) >= max_failures:
+                self._blocked[ip] = now + window
+                self._fails[ip] = []
+                return True
+            return False
+
+    def reset(self) -> None:
+        with self._lock:
+            self._global.clear()
+
+
+def audit(event: str, **fields) -> None:
+    """Security-relevant events go to the journal (WARNING level so they survive default filters)."""
+    log.warning("%s %s", event, " ".join(f"{k}={v!r}" for k, v in fields.items()))

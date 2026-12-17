@@ -31,6 +31,7 @@ while [[ $# -gt 0 ]]; do
     --console) CONSOLE="${2:?}"; shift 2 ;;
     --token) TOKEN="${2:?}"; shift 2 ;;
     --interval) INTERVAL="${2:?}"; shift 2 ;;
+    --ca) CA="${2:?}"; shift 2 ;;   # 私有 CA / 自签证书：控制台走 https 时用
     --force) FORCE=1; shift ;;
     --uninstall) UNINSTALL_NAME="${2:?}"; shift 2 ;;
     -h|--help) usage 0 ;;
@@ -61,16 +62,35 @@ fi
 [[ -n $CONSOLE ]] || die "缺少 --console <url>"
 [[ -n $TOKEN ]] || die "缺少 --token <token>"
 CONSOLE="${CONSOLE%/}"
+[[ "$CONSOLE" =~ ^[A-Za-z0-9_.:/-]+$ ]] || die "--console 含非法字符"
+[[ "$TOKEN" =~ ^[A-Za-z0-9_-]+$ ]] || die "--token 含非法字符"
+# 访问控制台的 curl 统一带上 --cacert（未指定 --ca 时为空数组）
+CURL_OPTS=()
+if [[ -n "${CA:-}" ]]; then
+  [[ -r "$CA" ]] || die "--ca 文件不可读：$CA"
+  CURL_OPTS=(--cacert "$CA")
+fi
+ccurl() { curl ${CURL_OPTS[@]+"${CURL_OPTS[@]}"} "$@"; }
+
+env_load() {  # 严格解析控制台返回的 KEY=VALUE：只认白名单键，值限定安全字符集，绝不 source 执行
+  local f="$1" line k v
+  while IFS= read -r line; do
+    [[ "$line" =~ ^([A-Z_]+)=(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    case "$k" in CLIENT_NAME|FRP_VERSION|FRP_OS_ARCH|FRPS_NAME|ADMIN_PORT|ADMIN_USER|ADMIN_PASSWORD|PULL_INTERVAL) ;; *) continue ;; esac
+    [[ "$v" =~ ^[A-Za-z0-9_.:@/+:-]*$ ]] || die "控制台返回的 $k 含非法字符"
+    printf -v "$k" '%s' "$v"
+  done <"$f"
+}
 
 TMP=$(mktemp -d /tmp/frpc-install.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
 log "获取客户端信息"
-curl -fsS -m 15 -H "Authorization: Bearer $TOKEN" "$CONSOLE/api/v1/agent/info" -o "$TMP/info.env" \
-  || die "无法访问控制台 $CONSOLE（网络/地址错误？）"
+ccurl -fsS -m 15 -H "Authorization: Bearer $TOKEN" "$CONSOLE/api/v1/agent/info" -o "$TMP/info.env" \
+  || die "无法访问控制台 $CONSOLE（网络/地址/TLS 证书错误？自签证书请加 --ca <ca.pem>）"
 grep -q '^CLIENT_NAME=' "$TMP/info.env" || die "token 无效或客户端不存在"
-# shellcheck disable=SC1090
-. "$TMP/info.env"
+env_load "$TMP/info.env"
 NAME="${CLIENT_NAME:?}"
 VAR_DIR="$VAR_DIR/$NAME"   # per-client state dir (matches agent.sh)
 log "客户端：$NAME  frp=$FRP_VERSION  arch=$FRP_OS_ARCH  admin=127.0.0.1:$ADMIN_PORT"
@@ -82,14 +102,13 @@ UNITS_HEAD="frpc"
 # ---------------------------------------------------------------- download frpc
 OS="${FRP_OS_ARCH%%_*}"; ARCH="${FRP_OS_ARCH##*_}"
 log "下载 frpc 发行包（$OS/$ARCH）"
-curl -fsS -m 300 -H "Authorization: Bearer $TOKEN" -D "$TMP/frp.tgz.headers" \
+ccurl -fsS -m 300 -H "Authorization: Bearer $TOKEN" -D "$TMP/frp.tgz.headers" \
   "$CONSOLE/api/v1/agent/frp/$OS/$ARCH" -o "$TMP/frp.tgz" \
   || die "控制台未缓存 $OS/$ARCH 发行包（先在控制台执行 frp fetch $FRP_VERSION）"
 EXPECT_SHA=$(awk 'tolower($1)=="x-sha256:"{print $2; exit}' "$TMP/frp.tgz.headers" | tr -d '\r')
 ACTUAL_SHA=$(sha256sum "$TMP/frp.tgz" | awk '{print $1}')
-if [[ -n "$EXPECT_SHA" && "$EXPECT_SHA" != "$ACTUAL_SHA" ]]; then
-  die "frp 发行包 sha256 校验失败（期望 $EXPECT_SHA，实际 $ACTUAL_SHA）"
-fi
+[[ "$EXPECT_SHA" =~ ^([0-9a-f]{64})$ ]] || die "控制台未返回有效的 sha256 校验和，拒绝安装"
+[[ "$EXPECT_SHA" == "$ACTUAL_SHA" ]] || die "frp 发行包 sha256 校验失败（期望 $EXPECT_SHA，实际 $ACTUAL_SHA）"
 
 FRPC_BIN_DIR="$LIB_DIR/$NAME"
 install -d -m 755 "$FRPC_BIN_DIR"
@@ -123,22 +142,34 @@ TMPD="$VAR_DIR/.tmp"
 # shellcheck disable=SC1090
 . "$CREDS"
 [[ -n "${CONSOLE:-}" && -n "${TOKEN:-}" ]] || exit 0
+CURL_OPTS=()
+[[ -n "${CA:-}" ]] && CURL_OPTS=(--cacert "$CA")
+ccurl() { curl ${CURL_OPTS[@]+"${CURL_OPTS[@]}"} "$@"; }
 
 mkdir -p "$TMPD" 2>/dev/null || true
 LOG="$VAR_DIR/agent.log"
 say() { printf '%s %s[%s] %s\n' "$(date '+%F %T')" "agent" "$NAME" "$*" >> "$LOG" 2>/dev/null || true; }
 b64() { printf '%s' "$1" | base64 -w0 2>/dev/null || printf '%s' "$1" | openssl base64 | tr -d '\n'; }
 sha() { sha256sum "$1" 2>/dev/null | awk '{print $1}' || true; }
+env_load() {  # 严格解析 KEY=VALUE（白名单键 + 安全字符集），绝不 source 执行
+  local f="$1" line k v
+  while IFS= read -r line; do
+    [[ "$line" =~ ^([A-Z_]+)=(.*)$ ]] || continue
+    k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+    case "$k" in CLIENT_NAME|FRP_VERSION|FRP_OS_ARCH|FRPS_NAME|ADMIN_PORT|ADMIN_USER|ADMIN_PASSWORD|PULL_INTERVAL) ;; *) continue ;; esac
+    [[ "$v" =~ ^[A-Za-z0-9_.:@/+:-]*$ ]] || { say "ERROR bad value in info.env: $k"; return 1; }
+    printf -v "$k" '%s' "$v"
+  done <"$f"
+}
 
 AUTH="Authorization: Bearer $TOKEN"
 
 # ---- 1. refresh meta (admin port / credentials may change on the console)
-if ! curl -fsS -m 10 -H "$AUTH" "$CONSOLE/api/v1/agent/info" -o "$TMPD/info.env" 2>>"$LOG"; then
+if ! ccurl -fsS -m 10 -H "$AUTH" "$CONSOLE/api/v1/agent/info" -o "$TMPD/info.env" 2>>"$LOG"; then
   say "ERROR fetch /info"; exit 1
 fi
 mv -f "$TMPD/info.env" "$ENVF"
-# shellcheck disable=SC1090
-. "$ENVF"
+env_load "$ENVF" || { say "ERROR parse /info"; exit 1; }
 ADMIN_PORT="${ADMIN_PORT:-7400}"; ADMIN_USER="${ADMIN_USER:-frpadmin}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 FRPC_BIN="$LIB_DIR/$NAME/frpc"
 CFG="$VAR_DIR/config.toml"
@@ -156,13 +187,13 @@ fi
 
 # ---- 3. pull desired config (304 = unchanged)
 HDR="$TMPD/desired.hdr"; NEW="$TMPD/desired.toml"
-CODE=$(curl -m 15 -H "$AUTH" -H "If-None-Match: \"$(sha "$CFG")\"" \
+CODE=$(ccurl -m 15 -H "$AUTH" -H "If-None-Match: \"$(sha "$CFG")\"" \
         -D "$HDR" -o "$NEW" -w '%{http_code}' "$CONSOLE/api/v1/agent/desired" 2>>"$LOG" || echo 000)
 case "$CODE" in
   200) NEW_SHA=$(sha "$NEW");;
   304) NEW_SHA=$(sha "$CFG");;
   *)   say "ERROR fetch /desired http=$CODE";
-       curl -fsS -m 10 -H "$AUTH" -H "X-Frpc-Running: $RUNNING" -H "X-Frpc-Version: $FRPC_V" \
+       ccurl -fsS -m 10 -H "$AUTH" -H "X-Frpc-Running: $RUNNING" -H "X-Frpc-Version: $FRPC_V" \
             -H "X-Applied-Hash: $(sha "$CFG")" -H "X-Error-B64: $(b64 "desired fetch http=$CODE")" \
             --data-binary "@$STATUS_BODY" "$CONSOLE/api/v1/agent/report" >/dev/null 2>&1 || true
        exit 1;;
@@ -178,7 +209,7 @@ report() { # $1 applied_hash $2 changed $3 verify_ok $4 reload_ok $5 repaired $6
   local err="${6:-}"
   [[ -n "$err" ]] && args+=(-H "X-Error-B64: $(b64 "$err")")
   [[ -n "$STATUS_BODY" ]] && args+=(--data-binary "@$STATUS_BODY")
-  curl "${args[@]}" "$CONSOLE/api/v1/agent/report" >/dev/null 2>>"$LOG" || say "WARN report failed"
+  ccurl "${args[@]}" "$CONSOLE/api/v1/agent/report" >/dev/null 2>>"$LOG" || say "WARN report failed"
 }
 
 if [[ "$CODE" == "304" || "$NEW_SHA" == "$CUR_SHA" ]]; then
@@ -256,6 +287,7 @@ umask 077
 cat > "$ETC_DIR/$NAME.creds" <<EOF
 CONSOLE='$CONSOLE'
 TOKEN='$TOKEN'
+CA=$(printf '%q' "${CA:-}")
 EOF
 chmod 600 "$ETC_DIR/$NAME.creds"
 

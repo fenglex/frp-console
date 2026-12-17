@@ -32,8 +32,18 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
   上报出错分别落 drift / failed；配置文件被外部篡改会被 agent 自动恢复（下次
   上报比对 desired 哈希即可发现）；超过 `FRP_CONSOLE_OFFLINE_AFTER`（秒，默认 90）
   无上报判 offline。
-- **单账号**：只有一个 admin 账号（首次启动创建 admin/admin，登录后在「设置」页改密）；
-  scrypt 密码哈希；会话 cookie + per-session CSRF；登录失败锁定。
+- **单账号**：只有一个 admin 账号，不开放注册/多用户。首次安装生成**随机初始密码**
+  （安装脚本结尾打印一次，忘记可用 `frp-console passwd` 重置），首次登录强制改密；
+  scrypt（N=2^16）密码哈希；会话 cookie + per-session CSRF；改密需验旧密码并吊销其他会话；
+  登录失败按**来源 IP** 限速（10 分钟 5 次 → 429），账号本身永不锁死。
+- **传输安全**：控制台可直接以 HTTPS 运行（`--tls-cert/--tls-key` 或 `FRP_CONSOLE_TLS_*`），
+  此时 Cookie 自动加 `Secure`、下发 HSTS、客户端安装命令自动切到 `https://`（控制台
+  一旦启用 TLS 就拒绝生成 `http://` 接入命令，避免 token 明文过网）；`/ca.crt` 暴露服务端
+  证书供客户端 `curl --ca` 校验自签证书。响应带 CSP（无内联脚本）、`X-Frame-Options: DENY`、
+  `nosniff`、`Referrer-Policy: same-origin`，页面 `Cache-Control: no-store`。
+- **JSON API 防跨站**：浏览器 cookie 会话发起的 `/api` 写操作要求同源（校验
+  `Sec-Fetch-Site`/`Origin`），同机不同端口上的其他站点无法借管理员会话触发下发/回滚；
+  API Key 调用不受影响。
 - **API Key**：在「设置」页创建/删除长期密钥，脚本与大模型工具凭 Key 直接调用
   `/api/v1/*`（`Authorization: Bearer fpc_…` 或 `X-API-Key: fpc_…`）；Key 只存哈希、
   只在创建时显示一次；只能访问 JSON API，不能打开页面（不能绕过 CSRF）。
@@ -55,6 +65,7 @@ bash src/frp_console/deploy/install-server.sh \
     --frps-token '<FRPS_TOKEN>' --frps-version 0.72.1
 # 可选：--url http://<服务器IP或域名>:18000 --host 127.0.0.1 --port 18000
 #      --data-dir /var/lib/frp-console --no-fetch-frp
+#      --tls-cert /path/cert.pem --tls-key /path/key.pem   # 控制台直接跑 HTTPS（推荐公网部署）
 ```
 
 `--url` 与 `--frps-addr` 可省略：首次安装自动取本机**公网出口 IP**（依次询问 ip.sb / ifconfig.me /
@@ -62,10 +73,12 @@ myip.ipip.net，查不到退回本机网卡地址）。**重复执行即升级**
 `console.env` 里的值，不会把改过的配置打回默认。
 
 脚本做完全部事情：建 `/opt/frp-console/venv` 并安装本包 → 初始化数据库（首次启动
-自动创建默认账号 **admin / admin**，登录后请改密）→ 装 systemd 服务 `frp-console`
+首次自动创建唯一管理员 admin，**初始密码随机生成并在脚本结尾打印一次**，
+首次登录强制改密）→ 装 systemd 服务 `frp-console`
 并启动 → `/healthz` 健康检查 → 预取 frp 发行包（无外网时仅告警，之后可离线导入）。
 幂等：重复执行即升级，自动迁移旧库（v1→v2 会删除审计表、只保留 admin 账号并把其
-密码重置为 admin；v3→v4 只是给 frps 记录补 `public_addr` / vhost 端口三列，不动数据）。
+密码重置为 admin、标记首次登录强制改密；v3→v4 只是给 frps 记录补 `public_addr` / vhost
+端口三列，不动数据）。
 
 运维：
 
@@ -82,9 +95,14 @@ frp-console frp list / frp fetch / frp import <tar.gz> / doctor
 2. 到目标机器（root）执行，例如：
 
 ```bash
-curl -fsSL http://console.example.com:18000/install.sh | bash -s -- \
-    --console http://console.example.com:18000 --token <客户端token>
+curl -fsSL https://console.example.com:18000/install.sh | bash -s -- \
+    --console https://console.example.com:18000 --token <客户端token
+# 服务端用自签/私有 CA 证书时追加：--ca /path/to/ca.crt   （证书可在控制台 /ca.crt 下载）
 ```
+
+客户端 token 只在「新建客户端」成功页 / 重置 token 后的页面显示**一次**（不进 URL、不进
+访问日志与浏览器历史）；忘了就重置 token。安装脚本把控制台返回的 bootstrap 严格按
+`KEY=VALUE` 白名单解析（含引号/`$`/`;` 等字符直接拒绝），frp 包 sha256 缺失即拒装。
 
 安装内容：`/usr/local/lib/frp-console/<name>/frpc`（按需从服务端下载）、
 `/etc/frp-console/<name>.creds`（0600）、systemd 单元 `frpc-<name>.service` +
@@ -111,6 +129,10 @@ FRP_CONSOLE_FRPS_VERSION=0.72.1      # 显示在页脚
 **隧道远端地址**（客户端详情页隧道表里的「远端地址」列，一键复制，JSON API `GET /tunnels`
 的 `endpoint` 字段）是站在「使用方」角度的完整地址：tcp/udp → `<frps 主机>:<remotePort>`，
 http/https → `http(s)://<首个自定义域名>[:vhost 端口]`，tcpmux → 首个域名，visitor → 本地
+
+「远端地址」用的服务端公网地址可在「设置 → 服务端」页配置（IP 或域名，也可用
+`FRP_CONSOLE_PUBLIC_ADDR` 预置），未配置时依次：frps 公网地址 → frps 内网地址 → 自动探测
+公网出口 IP（仅经 https 服务查询）。
 `<bindAddr>:<bindPort>`；stcp/sudp/xtcp 代理本身没有可连地址（需要 visitor），显示为空。
 其中 frps 主机按顺序取：`frp-console frps set --public-addr` 指定的公网地址 → frps 地址本身
 是公网 IP/域名 → 控制台 URL 的主机是公网 → 本机公网出口 IP（自动探测，缓存 10 分钟）。
@@ -156,7 +178,8 @@ frp-console doctor                             # 环境自检（目录/权限/fr
 ## JSON API（供脚本 / 大模型调用）
 
 控制台的 JSON API 挂在 `/api/v1/*`，两种鉴权方式任选：浏览器会话 cookie（页面内的 fetch
-使用），或 **API Key**（在「设置」页创建，只显示一次，请立即保存）：
+使用；写操作要求同源，跨站/同站不同端口的页面会被 403 `cross_origin`），或
+**API Key**（在「设置」页创建，只显示一次，请立即保存；脚本调用请用它）：
 
 ```bash
 curl -H "Authorization: Bearer fpc_xxxxxxxx" http://console:18000/api/v1/whoami

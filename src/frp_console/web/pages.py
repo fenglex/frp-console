@@ -6,7 +6,7 @@ from __future__ import annotations
 import difflib
 import json
 from pathlib import Path
-from urllib.parse import quote
+
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
@@ -86,47 +86,54 @@ def login_page(request: Request, user: User | None = Depends(get_user), expired:
     return _render(request, None, "login.html", error="", expired=bool(expired), active="login")
 
 
+_THROTTLE = auth.LoginThrottle()
+
+
 @router.post("/login")
 async def login_submit(request: Request):
+    import time
+
     settings = load_settings()
+    ip = client_ip(request)
+    wait = _THROTTLE.retry_after(ip)
+    if wait > 0:
+        auth.audit("login_throttled", ip=ip, retry_after=int(wait))
+        return HTMLResponse(
+            _render(request, None, "login.html", error=f"登录尝试过于频繁，请 {int(wait) + 1} 秒后重试", active="login").body,
+            status_code=429, headers={"Retry-After": str(int(wait) + 1)},
+        )
     form = await request.form()
-    username = str(form.get("username", "")).strip()
-    password = str(form.get("password", ""))
+    username = str(form.get("username", "")).strip()[:64]
+    password = str(form.get("password", ""))[:1024]
+    time.sleep(_THROTTLE.delay())  # global slowdown; never blocks the account itself
+    from sqlalchemy import select
+
     from ..app.db import db_session
 
     with db_session() as s, s.begin():
-        locked = settings_login_locked(settings, username)
-        if locked > 0:
-            return _render(request, None, "login.html", error=f"失败次数过多，请 {locked // 60 + 1} 分钟后重试", active="login")
-        from sqlalchemy import select
-
         row = s.scalar(select(User).where(User.username == username))
-        ok = row is not None and not row.disabled and auth.verify_password(password, row.password_hash)
+        if row is None:
+            auth.verify_password(password, auth.dummy_hash())  # same cost as a real check (no timing oracle)
+            ok = False
+        else:
+            ok = not row.disabled and auth.verify_password(password, row.password_hash)
         if not ok:
-            settings_login_fail(settings, username)
-            return _render(request, None, "login.html", error="用户名或密码错误", active="login")
-        token, _csrf = auth.create_session(s, row.id, client_ip(request), request.headers.get("user-agent", ""), settings.session_idle_minutes)
-    resp = RedirectResponse("/", status_code=303)
+            auth.audit("login_failed", username=username, ip=ip)
+            blocked = _THROTTLE.record_failure(ip, settings.login_max_failures, settings.login_lock_seconds)
+            msg = "用户名或密码错误" + (f"；该 IP 已被暂停登录 {settings.login_lock_seconds // 60} 分钟" if blocked else "")
+            return _render(request, None, "login.html", error=msg, active="login")
+        _THROTTLE.reset()
+        if auth.password_needs_rehash(row.password_hash):
+            row.password_hash = auth.hash_password(password)
+        token, _csrf = auth.create_session(s, row.id, ip, request.headers.get("user-agent", ""), settings.session_idle_minutes)
+        must_change = bool(row.must_change_pwd)
+        auth.audit("login_ok", username=username, ip=ip)
+    resp = RedirectResponse("/settings" if must_change else "/", status_code=303)
     resp.set_cookie(
         COOKIE_NAME, token, httponly=True, samesite="lax",
-        secure=settings.secure_cookie, max_age=settings.session_idle_minutes * 60,
+        secure=settings.secure_cookie_effective, max_age=settings.session_idle_minutes * 60,
     )
     return resp
-
-
-def settings_login_locked(settings, username: str) -> float:
-    return _lockout(settings).is_locked(username)
-
-
-def settings_login_fail(settings, username: str) -> None:
-    _lockout(settings).record_failure(username, settings.login_max_failures, settings.login_lock_seconds)
-
-
-_LOCKOUT = auth.LoginLockout()
-
-
-def _lockout(settings):
-    return _LOCKOUT
 
 
 @router.post("/logout")
@@ -145,8 +152,11 @@ async def logout(request: Request):
 # ====================================================================== settings
 @router.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, user: User = Depends(require_page_user)):
+    settings = load_settings()
     keys = service.apikey_list()
-    return _render(request, user, "settings.html", error="", keys=keys, active="settings")
+    frps = service.single_frps(settings)
+    return _render(request, user, "settings.html", error="", keys=keys, frps=frps, active="settings",
+                   console_url=settings.external_url, tls=settings.is_tls)
 
 
 @router.get("/me/password", response_class=HTMLResponse)
@@ -155,16 +165,52 @@ def my_password_redirect(request: Request, user: User = Depends(require_page_use
     return RedirectResponse("/settings", status_code=303)
 
 
+def _settings_error(request, user, msg):
+    return _render(request, user, "settings.html", error=msg, keys=service.apikey_list(), frps=service.single_frps(load_settings()),
+                   console_url=load_settings().external_url, tls=load_settings().is_tls, active="settings")
+
+
 @router.post("/settings/password")
 async def settings_password_submit(request: Request, user: User = Depends(require_page_user)):
     form = await _form(request)
+    p0 = str(form.get("current_password", ""))
     p1, p2 = str(form.get("password1", "")), str(form.get("password2", ""))
     if len(p1) < 8:
-        return _render(request, user, "settings.html", error="密码至少 8 位", keys=service.apikey_list(), active="settings")
+        return _settings_error(request, user, "新密码至少 8 位")
     if p1 != p2:
-        return _render(request, user, "settings.html", error="两次输入的密码不一致", keys=service.apikey_list(), active="settings")
-    service.user_set_password(user.username, user.id, p1)
-    flash_set(request, "密码已更新", "ok")
+        return _settings_error(request, user, "两次输入的新密码不一致")
+    if p1 == p0:
+        return _settings_error(request, user, "新密码不能与当前密码相同")
+    try:
+        service.user_set_password(user.username, user.id, p1, current_password=p0,
+                                  keep_session_token=request.cookies.get(COOKIE_NAME))
+    except ServiceError as e:
+        return _settings_error(request, user, e.message)
+    flash_set(request, "密码已更新；其他已登录会话已全部退出", "ok")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/server")
+async def settings_server_submit(request: Request, user: User = Depends(require_page_user)):
+    """Public address of the frps server (IP or domain) + vhost ports, used for copyable tunnel endpoints."""
+    form = await _form(request)
+
+    def to_int(name: str) -> int | None:
+        v = str(form.get(name, "") or "").strip()
+        if not v:
+            return 0
+        if not v.isdigit() or not (0 < int(v) < 65536):
+            raise ServiceError(f"{name} 必须是 1~65535 的端口")
+        return int(v)
+
+    try:
+        service.frps_update(user.username, service.single_frps(load_settings()).id,
+                            public_addr=str(form.get("public_addr", "")),
+                            vhost_http_port=to_int("vhost_http_port"), vhost_https_port=to_int("vhost_https_port"))
+    except ServiceError as e:
+        flash_set(request, e.message, "error")
+    else:
+        flash_set(request, "服务端公网地址已保存（「远端地址」列立即按新地址显示）", "ok")
     return RedirectResponse("/settings", status_code=303)
 
 
@@ -248,18 +294,27 @@ async def client_new_submit(request: Request, user: User = Depends(require_opera
         return _render(request, user, "clients/form.html", client=None, frps=service.single_frps(settings),
                        versions=sorted(service_installed_versions(), reverse=True), os_archs=_OS_ARCHS,
                        error=e.message + detail, form_data=dict(form), active="clients")
-    return RedirectResponse(f"/clients/{row.id}/created?token={quote(token)}", status_code=303)
+    # The pull token is a long-lived credential: it travels in the one-shot flash (session row), never in a URL
+    # where it would land in access logs, browser history and Referer headers.
+    flash_set(request, f"{token}|{row.id}", "token")
+    return RedirectResponse(f"/clients/{row.id}/created", status_code=303)
 
 
 @router.get("/clients/{client_id}/created", response_class=HTMLResponse)
-def client_created(request: Request, client_id: int, token: str = "", user: User = Depends(require_operator)):
+def client_created(request: Request, client_id: int, user: User = Depends(require_operator)):
     settings = load_settings()
     view = service.client_view(settings, client_id)
     frps = view.frps
-    base = settings.external_url or str(request.base_url).rstrip("/")
-    install_cmd = f"curl -fsSL {base}/install.sh | bash -s -- --console {base} --token {token}"
+    base = service.console_base(settings, request)
+    token = ""
+    from .deps import flash_pop
+
+    popped = flash_pop(request)
+    if popped and popped[1] == "token" and popped[0].endswith(f"|{client_id}"):
+        token = popped[0].rsplit("|", 1)[0]
+    install_cmd = f"curl -fsSL {base}/install.sh | bash -s -- --console {base} --token {token}" if token else ""
     return _render(request, user, "clients/created.html", view=view, frps=frps, token=token,
-                   install_cmd=install_cmd, active="clients")
+                   install_cmd=install_cmd, active="clients", tls=settings.is_tls)
 
 
 @router.get("/clients/{client_id}", response_class=HTMLResponse)
@@ -383,10 +438,8 @@ async def client_token_rotate(request: Request, client_id: int, user: User = Dep
     token = _svc_value(call, request, user, f"/clients/{client_id}")
     if not isinstance(token, str):
         return token
-    settings = load_settings()
-    base = settings.external_url or str(request.base_url).rstrip("/")
-    cmd = f"curl -fsSL {base}/install.sh | bash -s -- --console {base} --token {token}"
-    return RedirectResponse(f"/clients/{client_id}/created?token={quote(token)}", status_code=303)
+    flash_set(request, f"{token}|{client_id}", "token")
+    return RedirectResponse(f"/clients/{client_id}/created", status_code=303)
 
 
 # ====================================================================== tunnels

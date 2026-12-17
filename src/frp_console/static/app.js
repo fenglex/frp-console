@@ -90,6 +90,16 @@
     });
   }
 
+  // ---- 3b. select-on-focus for one-time secrets (replaces inline onclick, blocked by CSP)
+  function initSelect(root) {
+    (root || document).querySelectorAll('[data-select]').forEach(function (el) {
+      if (el.dataset.selectBound) return;
+      el.dataset.selectBound = '1';
+      el.addEventListener('focus', function () { el.select(); });
+      el.addEventListener('click', function () { el.select(); });
+    });
+  }
+
   // ---- 4. tunnel form: show/hide field groups by kind + type
   var PROXY_TYPES = ['tcp', 'udp', 'http', 'https', 'stcp', 'sudp', 'xtcp', 'tcpmux'];
   function initTunnelForm(root) {
@@ -182,7 +192,7 @@
   }
 
   function enhance(root) {
-    scanTs(root); initConfirms(root); initCopy(root); initTunnelForm(root); initPoll(root); initAutoFilters(root);
+    scanTs(root); initConfirms(root); initCopy(root); initSelect(root); initTunnelForm(root); initPoll(root); initAutoFilters(root);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { enhance(document); });
   else enhance(document);

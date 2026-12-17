@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -29,12 +29,18 @@ def create_app(*, init_db: bool = True) -> FastAPI:
     app = FastAPI(title="frp-console", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
     # ------------------------------------------------------------- middleware
+    CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+           "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         resp = await call_next(request)
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("Content-Security-Policy", CSP)
+        if request.url.scheme == "https":
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         # HTML pages carry per-session CSRF tokens and live status: never let the browser store them,
         # otherwise a page rendered before the session expired can be replayed from bfcache/history.
         if request.url.path.startswith("/static/") is False and resp.headers.get("content-type", "").startswith("text/html"):
@@ -63,7 +69,8 @@ def create_app(*, init_db: bool = True) -> FastAPI:
 
         traceback.print_exc()
         if request.url.path.startswith("/api/"):
-            return JSONResponse({"code": 500, "message": "服务器内部错误", "detail": str(exc)[:400]}, status_code=500)
+            # The exception text stays in the journal; API callers only learn that it failed.
+            return JSONResponse({"code": 500, "message": "服务器内部错误", "detail": ""}, status_code=500)
         return PlainTextResponse("500 internal error（详见服务端日志）", status_code=500)
 
     # ------------------------------------------------------------- routers
@@ -79,7 +86,17 @@ def create_app(*, init_db: bool = True) -> FastAPI:
 
     @app.get("/healthz")
     def plain_healthz():
-        return {"status": "ok", "version": __version__}
+        return {"status": "ok"}  # no version: this endpoint is unauthenticated
+
+    @app.get("/ca.crt")
+    def ca_cert():
+        """The console's own certificate (PEM). For self-signed / private-CA deployments: clients fetch it
+        over any trusted channel and pin it with `install-client.sh --ca`; there is no secret in it."""
+        certfile = load_settings().tls_certfile  # read per request: tests / env changes swap it
+        if not certfile or not Path(certfile).is_file():
+            raise StarletteHTTPException(status_code=404, detail="TLS not enabled")
+        return Response(Path(certfile).read_bytes(), media_type="application/x-pem-file",
+                        headers={"Content-Disposition": "attachment; filename=ca.crt"})
 
     return app
 

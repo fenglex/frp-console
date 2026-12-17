@@ -56,7 +56,7 @@
 需放行：
 
 - 管理入口：TCP 18000（仅管理员/内网或经反向代理暴露更安全）。
-- 客户端出站：能访问 `http://<CONSOLE_IP>:18000`。
+- 客户端出站：能访问 `http://<CONSOLE_IP>:18000`（公网部署强烈建议 HTTPS：`--tls-cert/--tls-key`）。
 - 客户端到 frps：TCP `<frps bindPort>`（示例 7000）；以及你为业务隧道开放的 remotePort（如 16022）。
 
 ---
@@ -169,7 +169,8 @@ bash src/frp_console/deploy/install-server.sh \
 | `--src <dir>` | 脚本所在仓库根目录 | 源码目录 |
 | `--host <ip>` | `0.0.0.0` | 监听地址；仅本机反代时可设 `127.0.0.1` |
 | `--port <port>` | `18000` | 控制台监听端口 |
-| `--url <url>` | `http://<公网出口IP>:<port>` | 客户端可达的控制台 URL，用于生成接入命令（升级重跑沿用 `console.env` 旧值） |
+| `--url <url>` | `http://<公网出口IP>:<port>` | 客户端可达的控制台 URL，用于生成接入命令（升级重跑沿用 `console.env` 旧值；启用 TLS 后必须/自动为 `https://`） |
+| `--tls-cert` / `--tls-key` | 空 | 控制台直接以 HTTPS 运行（PEM 证书 + 私钥）；写入 `console.env` 的 `FRP_CONSOLE_TLS_CERTFILE/KEYFILE` |
 | `--data-dir <dir>` | `/var/lib/frp-console` | 数据目录（SQLite、快照、frp 包缓存） |
 | `--frps-addr <addr>` | 首次安装 = 公网出口 IP | 客户端可访问的 frps 地址/IP/域名，写入客户端配置（升级重跑沿用旧值） |
 | `--frps-port <port>` | `7000` | frps `bindPort` |
@@ -183,7 +184,7 @@ bash src/frp_console/deploy/install-server.sh \
 1. 检查 root / systemd / Python ≥ 3.11；
 2. 创建 `/opt/frp-console/venv` 并安装当前包（需要访问 PyPI）；
 3. 写入 `/opt/frp-console/console.env`（权限 600）；**已存在时未传参数的项沿用旧值**；
-4. 初始化数据库（`/var/lib/frp-console/console.db`）：首次自动创建唯一管理员 **admin / admin**（登录后请立刻改密）；
+4. 初始化数据库（`/var/lib/frp-console/console.db`）：首次自动创建唯一管理员 admin，**初始密码随机生成、只在脚本结尾打印一次**（忘记用 `frp-console passwd` 重置），首次登录强制改密；
 5. 安装并启动 systemd 服务 `frp-console.service`；
 6. `/healthz` 健康检查；
 7. 预取 frp 发行包到 `<data>/bin/`（失败只告警，不影响控制台启动）。
@@ -203,7 +204,8 @@ curl -fsS http://127.0.0.1:18000/healthz
 # {"status":"ok","version":"..."}
 ```
 
-浏览器打开 `--url` 中的地址，登录 `admin / admin`，按提示修改密码。
+浏览器打开 `--url` 中的地址，用脚本结尾打印的初始密码登录，按提示修改密码（新密码需
+≥8 位；之后在「设置」页改密要输入当前密码，改密后其他已登录会话全部失效）。
 
 ### 4.4 配置 frps 地址/版本（单 frps）
 
@@ -253,6 +255,8 @@ set -a; . /opt/frp-console/console.env; set +a
 curl -fsSL http://<CONSOLE_IP>:18000/install.sh | bash -s -- \
   --console http://<CONSOLE_IP>:18000 \
   --token <TOKEN>
+# 控制台启用 TLS（推荐）：把上面两处 http:// 换成 https://；
+# 自签/私有 CA 证书再加  --ca /path/to/ca.crt   （服务端证书可从 https://<CONSOLE>/ca.crt 取）
 ```
 
 脚本可选参数：
@@ -386,7 +390,9 @@ API Key 只能访问 `/api/v1/*` JSON 接口，**不能打开网页**（页面�
 | `FRP_CONSOLE_LISTEN_PORT` | `18000` | 监听端口 |
 | `FRP_CONSOLE_SESSION_IDLE_MINUTES` | `30` | 页面会话空闲超时（分钟） |
 | `FRP_CONSOLE_OFFLINE_AFTER` | `90` | 超过多少秒无 agent 上报判 offline |
-| `FRP_CONSOLE_SECURE_COOKIE` | `0` | 置 `1` 时 Cookie 仅 HTTPS 发送（配合反代 TLS） |
+| `FRP_CONSOLE_SECURE_COOKIE` | `0` | 置 `1` 时 Cookie 仅 HTTPS 发送（配合反代 TLS；控制台自带 TLS 时自动开启） |
+| `FRP_CONSOLE_TLS_CERTFILE` / `FRP_CONSOLE_TLS_KEYFILE` | 空 | 控制台直接以 HTTPS 运行（PEM 证书/私钥），同时自动：Secure Cookie、HSTS、接入命令切 https |
+| `FRP_CONSOLE_PUBLIC_ADDR` | 空 | frps 公网地址（IP 或域名）预设值；页面「设置 → 服务端」可改 |
 | `FRP_CONSOLE_LOGIN_MAX_FAILURES` | `5` | 连续登录失败次数上限 |
 | `FRP_CONSOLE_LOGIN_LOCK_SECONDS` | `600` | 登录失败锁定时长（秒） |
 | `FRP_CONSOLE_SNAPSHOT_KEEP` | `10` | 每客户端保留快照数量 |
@@ -436,7 +442,23 @@ server {
 ```
 FRP_CONSOLE_URL=https://console.example.com
 FRP_CONSOLE_SECURE_COOKIE=1
+FRP_CONSOLE_TRUST_PROXY=1      # 登录限速按 X-Forwarded-For 里的真实来源 IP 计数
 ```
+
+### 8.0 控制台自带 TLS（没有反代 / 内网使用）
+
+不想装 Nginx 时直接给控制台证书，监听端口改成 443（或 8443）：
+
+```bash
+FRP_CONSOLE_TLS_CERTFILE=/etc/frp-console/cert.pem
+FRP_CONSOLE_TLS_KEYFILE=/etc/frp-console/key.pem
+FRP_CONSOLE_URL=https://console.example.com:8443
+```
+
+- 证书可用 Let's Encrypt（有域名）或 `openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=<域名或IP>" -keyout key.pem -out cert.pem` 自签；
+- 启用后自动：Cookie 加 `Secure`、响应加 `Strict-Transport-Security`、客户端接入命令切换为 `https://`；
+- 自签/私有 CA 时客户端接入命令末尾追加 `--ca /path/to/ca.crt`，证书可从 `https://<CONSOLE>/ca.crt` 下载（无 TLS 时该地址 404）；
+- 公网部署务必配合 TLS：客户端接入链路（`install.sh` → bootstrap → frp 包）会把客户端 token 和 frps token 明文下发，HTTP 下等于对路上所有人可见。
 
 > 客户端接入命令和 agent API 都走 `FRP_CONSOLE_URL`，反代需同时转发 `/install.sh`、`/api/v1/agent/*`、`/static/*` 和页面路由。
 

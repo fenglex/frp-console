@@ -16,13 +16,26 @@ def _csrf(html: str) -> str:
     return m.group(1)
 
 
+ADMIN_PASS = "admin-pass-123"
+
+
 @pytest.fixture()
 def admin(env):
-    from frp_console.app.service import bootstrap
+    """Bootstrap the DB, then finish the forced first-password change through the service layer
+    so the other tests can log in with a known password."""
+    from sqlalchemy import select
 
-    res = bootstrap(env)
+    from frp_console.app import service
+    from frp_console.app.models import User
+
+    res = service.bootstrap(env)
     assert res, "bootstrap should create the first admin"
-    return res  # (username, initial_password)
+    username, initial = res
+    assert initial != "admin" and len(initial) >= 16, initial  # random, never a default
+    with service.session_scope() as s:
+        uid = s.scalar(select(User.id).where(User.username == username))
+    service.user_set_password("test", uid, ADMIN_PASS, current_password=initial)
+    return username, ADMIN_PASS
 
 
 @pytest.fixture()
@@ -42,7 +55,34 @@ def _login(ui, username, password):
 
 def test_bootstrap_creates_admin(env, admin):
     username, password = admin
-    assert username == "admin" and password == "admin"
+    assert username == "admin" and password == ADMIN_PASS
+
+
+def test_first_login_forces_password_change(env):
+    """Random initial password + must_change_pwd: the first login can only reach /settings until
+    the password is changed (with the current one), after which other sessions are gone."""
+    from frp_console.app.service import bootstrap
+
+    username, initial = bootstrap(env)
+    from frp_console.main import create_app
+
+    app = create_app(init_db=False)
+    with TestClient(app) as tc:
+        r = tc.post("/login", data={"username": username, "password": initial}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/settings"
+        assert tc.get("/", follow_redirects=False).headers["location"] == "/settings"      # everything else bounces
+        assert tc.get("/clients", follow_redirects=False).headers["location"] == "/settings"
+        # changing without the current password is refused
+        html = tc.get("/settings").text
+        r = tc.post("/settings/password", data={"_csrf": _csrf(html), "password1": ADMIN_PASS, "password2": ADMIN_PASS},
+                    follow_redirects=False)
+        assert r.status_code == 200 and "当前密码" in r.text
+        r = tc.post("/settings/password", data={"_csrf": _csrf(html), "current_password": initial,
+                                                "password1": ADMIN_PASS, "password2": ADMIN_PASS}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/settings"
+        assert tc.get("/").status_code == 200                     # flag cleared
+        r = tc.post("/login", data={"username": username, "password": initial}, follow_redirects=False)
+        assert r.status_code == 200 and "用户名或密码错误" in r.text  # old password dead
 
 
 def test_bad_login_shows_error(ui, admin):
@@ -297,7 +337,11 @@ def test_password_change_via_settings(ui, admin, env):
     csrf = _csrf(ui.get("/settings").text)
     r = ui.post("/settings/password", data={"_csrf": csrf, "password1": "short", "password2": "short"}, follow_redirects=False)
     assert r.status_code == 200 and "至少 8 位" in r.text
-    r = ui.post("/settings/password", data={"_csrf": csrf, "password1": "newpass123", "password2": "newpass123"}, follow_redirects=False)
+    r = ui.post("/settings/password", data={"_csrf": csrf, "current_password": "wrong-old", "password1": "newpass123",
+                                           "password2": "newpass123"}, follow_redirects=False)
+    assert r.status_code == 200 and "当前密码不正确" in r.text          # wrong current password
+    r = ui.post("/settings/password", data={"_csrf": csrf, "current_password": admin[1], "password1": "newpass123",
+                                           "password2": "newpass123"}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/settings"
     assert "密码已更新" in ui.get("/settings").text
 

@@ -223,15 +223,18 @@ def test_snapshot_pruning_keeps_recent(setup, monkeypatch):
 
 
 def test_v1_to_v2_migration(env, monkeypatch):
-    """v1 旧库升级：加 frps.version、删 audit、只留 admin 且密码重置为 admin。"""
+    """v1 旧库升级：加 frps.version、删 audit、只留 admin；已是 admin/admin 的账号不再重置密码，
+    只打 must_change_pwd 标记强制首次登录改密。"""
     from sqlalchemy import create_engine, text
 
     from frp_console.app import db
 
+    from frp_console.app.auth import hash_password
+
     db_path = env.db_path
     eng = create_engine(f"sqlite:///{db_path}")
     with eng.begin() as conn:
-        # simulate a v1 database: no frps.version, an audit table, two users
+        # simulate a v1 database: no frps.version, an audit table, two users, admin still on admin/admin
         conn.execute(text("DROP TABLE IF EXISTS audit"))
         conn.execute(text("CREATE TABLE audit (id INTEGER PRIMARY KEY)"))
         cols = [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
@@ -240,9 +243,9 @@ def test_v1_to_v2_migration(env, monkeypatch):
         conn.execute(text("DELETE FROM \"user\""))
         conn.execute(text(
             "INSERT INTO \"user\"(username, password_hash, role, must_change_pwd, disabled, created_at) "
-            "VALUES ('admin','oldhash','admin',1,0,'2026-01-01 00:00:00'), "
+            "VALUES ('admin',:h,'admin',0,0,'2026-01-01 00:00:00'), "
             "('bob','x','viewer',0,0,'2026-01-01 00:00:00')"
-        ))
+        ), {"h": hash_password("admin")})
         conn.execute(text("PRAGMA user_version = 1"))
 
     db.init_db()  # runs the v1->v2->v3 migrations
@@ -255,7 +258,7 @@ def test_v1_to_v2_migration(env, monkeypatch):
         assert "audit" not in tables
         assert "apikey" in tables
         users = conn.execute(text("SELECT username, role, must_change_pwd FROM \"user\"")).all()
-        assert users == [("admin", "admin", 0)]
+        assert users == [("admin", "admin", 1)]   # password kept, forced change on first login
     from frp_console.app.service import user_authenticate
 
     assert user_authenticate("admin", "admin") is not None

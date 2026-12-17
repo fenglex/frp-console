@@ -27,6 +27,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _https_only(name: str, default: str = "") -> str:
+    """Read a URL setting; anything that is not https:// is dropped (treated as unset)."""
+    v = os.environ.get(name, "").strip()
+    if v and not v.startswith("https://"):
+        print(f"WARNING: {name} must start with https:// — ignored", flush=True)
+        v = ""
+    return (v or default).rstrip("/")
+
+
 def default_data_dir() -> Path:
     env = os.environ.get("FRP_CONSOLE_DATA_DIR")
     if env:
@@ -45,10 +54,20 @@ class Settings:
     # A client is displayed as offline when it has not reported for this long.
     offline_after: int = 90
     session_idle_minutes: int = 30
-    secure_cookie: bool = False
-    # Optional prefix mirrored in front of https://github.com/ for release downloads.
+    # None = auto: Secure cookie as soon as the console is served over TLS (see is_tls).
+    secure_cookie: bool | None = None
+    # TLS termination inside the console (uvicorn). Both must be set to enable.
+    tls_certfile: str = ""
+    tls_keyfile: str = ""
+    # Trust X-Forwarded-For / X-Forwarded-Proto. Only enable when a reverse proxy the
+    # operator controls sits in front; otherwise clients spoof their IP (login throttle bypass).
+    trust_proxy_headers: bool = False
+    # Optional https:// prefix mirrored in front of https://github.com/ for release downloads.
     github_mirror: str = ""
     github_api: str = "https://api.github.com"
+    # Login brute-force protection. The account itself is NEVER locked out (single admin):
+    # an IP that fails login_max_failures times within login_lock_seconds is refused for
+    # login_lock_seconds, and every failure adds a short global delay.
     login_max_failures: int = 5
     login_lock_seconds: int = 600
     # Keep at most this many ack rows per client.
@@ -61,6 +80,17 @@ class Settings:
     frps_port: int = 0  # 0 = unset (row/default 7000)
     frps_token: str = ""
     frps_version: str = ""
+    # Public address (IP or hostname) the tunnels are consumed at; overrides frps.public_addr.
+    frps_public_addr: str = ""
+
+    @property
+    def is_tls(self) -> bool:
+        """True when the console itself terminates TLS or is reached through an https:// URL."""
+        return bool(self.tls_certfile and self.tls_keyfile) or self.external_url.startswith("https://")
+
+    @property
+    def secure_cookie_effective(self) -> bool:
+        return self.is_tls if self.secure_cookie is None else self.secure_cookie
 
     @property
     def db_path(self) -> Path:
@@ -97,9 +127,14 @@ def load_settings(data_dir: Path | str | None = None) -> Settings:
         external_url=os.environ.get("FRP_CONSOLE_URL", "").rstrip("/"),
         offline_after=_env_int("FRP_CONSOLE_OFFLINE_AFTER", 90),
         session_idle_minutes=_env_int("FRP_CONSOLE_SESSION_IDLE_MINUTES", 30),
-        secure_cookie=_env_bool("FRP_CONSOLE_SECURE_COOKIE"),
-        github_mirror=os.environ.get("FRP_CONSOLE_GITHUB_MIRROR", "").rstrip("/"),
-        github_api=os.environ.get("FRP_CONSOLE_GITHUB_API", "https://api.github.com").rstrip("/"),
+        secure_cookie=None if os.environ.get("FRP_CONSOLE_SECURE_COOKIE", "") == "" else _env_bool("FRP_CONSOLE_SECURE_COOKIE"),
+        tls_certfile=os.environ.get("FRP_CONSOLE_TLS_CERTFILE", "").strip(),
+        tls_keyfile=os.environ.get("FRP_CONSOLE_TLS_KEYFILE", "").strip(),
+        trust_proxy_headers=_env_bool("FRP_CONSOLE_TRUST_PROXY"),
+        # Only https sources: a plaintext mirror would let anyone on the path swap the frp binary
+        # and its checksum together.
+        github_mirror=_https_only("FRP_CONSOLE_GITHUB_MIRROR"),
+        github_api=_https_only("FRP_CONSOLE_GITHUB_API", "https://api.github.com"),
         login_max_failures=_env_int("FRP_CONSOLE_LOGIN_MAX_FAILURES", 5),
         login_lock_seconds=_env_int("FRP_CONSOLE_LOGIN_LOCK_SECONDS", 600),
         snapshot_keep=_env_int("FRP_CONSOLE_SNAPSHOT_KEEP", 10),
@@ -107,4 +142,5 @@ def load_settings(data_dir: Path | str | None = None) -> Settings:
         frps_port=_env_int("FRP_CONSOLE_FRPS_PORT", 0),
         frps_token=os.environ.get("FRP_CONSOLE_FRPS_TOKEN", "").strip(),
         frps_version=os.environ.get("FRP_CONSOLE_FRPS_VERSION", "").strip(),
+        frps_public_addr=os.environ.get("FRP_CONSOLE_PUBLIC_ADDR", "").strip(),
     )

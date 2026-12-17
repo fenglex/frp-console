@@ -10,7 +10,7 @@
 <div class="card apikey-reveal">
   <h2>API Key 已创建</h2>
   <div class="banner banner-warn">请立即复制保存：出于安全考虑，这个 Key 只显示这一次，关闭页面后无法再查看。</div>
-  <label>名称 <input value="{{ parts[1] if parts|length > 1 else '' }}" readonly></label>  <label>API Key <input class="mono" id="new-apikey" value="{{ parts[0] }}" readonly onclick="this.select()"></label>
+  <label>名称 <input value="{{ parts[1] if parts|length > 1 else '' }}" readonly></label>  <label>API Key <input class="mono" id="new-apikey" value="{{ parts[0] }}" readonly data-select></label>
   <div class="inline-row">
     <button class="btn btn-primary" type="button" data-copy="#new-apikey">复制</button>
     <a class="btn" href="/settings">我已保存</a>
@@ -24,6 +24,7 @@
     {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
     <form method="post" action="/settings/password">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label>
       <label>新密码（至少 8 位）<input name="password1" type="password" required minlength="8" autocomplete="new-password"></label>
       <label>再输一遍 <input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
       <button class="btn btn-primary" type="submit">保存</button>

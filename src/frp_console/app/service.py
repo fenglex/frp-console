@@ -29,6 +29,7 @@ from .models import (
     Client,
     Frps,
     Push,
+    Session as DbSession,
     Snapshot,
     Tunnel,
     User,
@@ -59,8 +60,10 @@ def bootstrap(settings: Settings) -> tuple[str, str] | None:
     created = None
     with write_lock, session_scope() as db:
         if not db.scalar(select(func.count(User.id))):
-            username, password = "admin", "admin"
-            db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=False))
+            # Random initial password, printed exactly once by `frp-console init`; the first
+            # login is forced to /settings to change it (must_change_pwd).
+            username, password = "admin", gen_password(20)
+            db.add(User(username=username, password_hash=hash_password(password), role="admin", must_change_pwd=True))
             created = (username, password)
     single_frps(settings)
     return created
@@ -94,6 +97,8 @@ def single_frps(settings: Settings | None = None) -> Frps:
                 row.token = settings.frps_token
             if settings.frps_version and row.version != settings.frps_version:
                 row.version = settings.frps_version
+            if settings.frps_public_addr and row.public_addr != settings.frps_public_addr:
+                row.public_addr = validate_public_addr(settings.frps_public_addr)
             db.flush()
         return row
 
@@ -154,13 +159,31 @@ def frps_update(actor: str, id_or_name, *, name: str | None = None, addr: str | 
         if version is not None:
             row.version = version.strip()
         if public_addr is not None:
-            row.public_addr = public_addr.strip()
+            row.public_addr = validate_public_addr(public_addr)
         if vhost_http_port is not None:
             row.vhost_http_port = int(vhost_http_port)
         if vhost_https_port is not None:
             row.vhost_https_port = int(vhost_https_port)
         db.flush()
         return row
+
+
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+
+
+def validate_public_addr(value: str) -> str:
+    """Public address of the frps server: an IPv4/IPv6 literal or a hostname (no scheme/port)."""
+    v = (value or "").strip()
+    if not v:
+        return ""
+    try:
+        ipaddress.ip_address(v)
+        return v
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.match(v):
+        raise ServiceError("公网地址必须是 IP 或域名（不含 http:// 与端口）", code=422, detail=v[:80])
+    return v.lower()
 
 
 def frps_delete(actor: str, id_or_name) -> None:
@@ -882,24 +905,45 @@ def proxies_not_running(status_json: str, snapshot: Snapshot | None) -> list[str
 
 
 # ====================================================================== account
-def user_set_password(actor: str, user_id: int, password: str) -> str:
-    """Change a password (self-service; there is only the admin account)."""
+def user_set_password(actor: str, user_id: int, password: str, *, current_password: str | None = None,
+                      keep_session_token: str | None = None) -> str:
+    """Change the admin password. The current password must be given (None = privileged
+    path: CLI `passwd` / initial setup, which already implies shell access). Every other
+    session of the user is destroyed afterwards so a hijacked cookie dies with the change;
+    the caller's own session (keep_session_token) stays valid."""
     if len(password) < 8:
         raise ServiceError("密码至少 8 位", code=400)
     with write_lock, session_scope() as db:
         row = db.get(User, user_id)
         if row is None:
             raise ServiceError("用户不存在", code=404)
+        if current_password is not None and not hash_password_ok(current_password, row.password_hash):
+            from .auth import audit
+
+            audit("password_change_denied", user=row.username, actor=actor)
+            raise ServiceError("当前密码不正确", code=403)
         row.password_hash = hash_password(password)
         row.must_change_pwd = False
+        keep = hash_token(keep_session_token) if keep_session_token else None
+        for sess in db.scalars(select(DbSession).where(DbSession.user_id == row.id)):
+            if sess.id != keep:
+                db.delete(sess)
+        db.flush()
+        from .auth import audit
+
+        audit("password_changed", user=row.username, actor=actor)
         return password
 
 
 def user_authenticate(username: str, password: str) -> User | None:
-    with session_scope() as s:
+    with write_lock, session_scope() as s:
         row = s.scalar(select(User).where(User.username == username))
         if row is None or row.disabled or not hash_password_ok(password, row.password_hash):
             return None
+        from .auth import password_needs_rehash
+
+        if password_needs_rehash(row.password_hash):
+            row.password_hash = hash_password(password)  # silent upgrade to the current scrypt cost
         row.last_login = utcnow()
         return row
 
@@ -1060,8 +1104,9 @@ def frp_list(settings: Settings) -> list[dict]:
 # ====================================================================== tunnel endpoints
 # Where the outside world reaches a tunnel. Host resolution order:
 #   frps.public_addr (explicit) -> frps.addr (when public) -> console URL host (when public)
-#   -> this machine's public IP (queried once, cached).
-_PUBLIC_IP_SERVICES = ("http://ip.sb", "http://ifconfig.me/ip", "https://myip.ipip.net")
+#   -> this machine's public IP (queried over HTTPS once, cached 10 min).
+# Plaintext HTTP lookup is deliberately not used: a path attacker could feed a wrong IP.
+_PUBLIC_IP_SERVICES = ("https://api.ip.sb/ip", "https://ifconfig.me/ip", "https://myip.ipip.net")
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _public_ip_cache: tuple[float, str] = (0.0, "")
 
@@ -1089,7 +1134,7 @@ def detect_public_ip(timeout: float = 3.0) -> str:
 
     for url in _PUBLIC_IP_SERVICES:
         try:
-            r = httpx.get(url, timeout=timeout)
+            r = httpx.get(url, timeout=timeout, headers={"User-Agent": "frp-console"})
             m = _IPV4_RE.search(r.text)
             if r.status_code == 200 and m and _is_public_host(m.group(0)):
                 _public_ip_cache = (time.time(), m.group(0))
@@ -1098,6 +1143,19 @@ def detect_public_ip(timeout: float = 3.0) -> str:
             continue
     _public_ip_cache = (time.time(), "")
     return ""
+
+
+def console_base(settings: Settings, request) -> str:
+    """Base URL the client install one-liner points at. external_url wins, except when the console
+    runs TLS and external_url is http:// (that would hand the token to the network in plaintext)."""
+    base = settings.external_url
+    if settings.is_tls and not base.startswith("https://"):
+        base = ""
+    if not base:
+        base = str(request.base_url).rstrip("/")
+        if settings.is_tls and request.url.scheme == "http":  # TLS terminated by a reverse proxy in front
+            base = "https://" + request.headers.get("host", "")
+    return base
 
 
 def resolve_public_host(frps: Frps, settings: Settings | None = None) -> str:

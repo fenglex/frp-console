@@ -34,17 +34,18 @@ def current_session(request: Request):
 
 def get_user(request: Request) -> User | None:
     """JSON API actor: API key (Bearer / X-API-Key) wins, else the cookie session.
-    Callers are stateless JSON endpoints — they carry no CSRF surface, so a
-    bearer token is an acceptable credential here. HTML pages must use
-    require_user()/require_page_user(), which never look at API keys."""
+    Returns the User; whether a browser session (rather than a key) was used is recorded on
+    request.state.cookie_auth so the write guard below can apply."""
     key = api_key_from_request(request)
     if key:
         try:
             hit = service.apikey_authenticate(key)
         except Exception:  # noqa: BLE001 - auth helper must not 500
             return None
+        request.state.cookie_auth = False
         return hit[0] if hit else None
     _row, user = current_session(request)
+    request.state.cookie_auth = True
     return user
 
 
@@ -56,7 +57,32 @@ def api_key_from_request(request: Request) -> str:
     return request.headers.get("x-api-key", "").strip()
 
 
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _same_origin(request: Request) -> bool:
+    """Browser-origin check for cookie-authenticated state changes.
+
+    SameSite=Lax does not help here: every service on the same host (frps vhost ports, other
+    panels) is the *same site*, so a page there could make the logged-in operator's browser
+    POST to /api/v1/*. Browsers declare the initiator in Sec-Fetch-Site (same-origin / same-site
+    / cross-site) and Origin; both are only honoured when present, so non-browser clients
+    that merely carry a cookie keep working.
+    """
+    sfs = request.headers.get("sec-fetch-site")
+    if sfs is not None and sfs not in ("same-origin", "none"):
+        return False
+    origin = request.headers.get("origin")
+    if origin:
+        from urllib.parse import urlparse
+
+        if urlparse(origin).netloc != request.headers.get("host", ""):
+            return False
+    return True
+
+
 LOGIN_REDIRECT = "/login?expired=1"
+PWD_CHANGE_REQUIRED = {"code": 403, "message": "请先登录控制台修改初始密码", "detail": "password_change_required"}
 
 
 def require_user(request: Request) -> User:
@@ -65,16 +91,25 @@ def require_user(request: Request) -> User:
     user = get_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="authentication required")
+    if request.method not in SAFE_METHODS and getattr(request.state, "cookie_auth", False) and not _same_origin(request):
+        raise HTTPException(status_code=403, detail={"code": 403, "message": "跨站请求被拒绝（请从控制台页面发起操作）", "detail": "cross_origin"})
+    if user.must_change_pwd:
+        raise HTTPException(status_code=403, detail=PWD_CHANGE_REQUIRED)
     return user
 
 
 def require_page_user(request: Request) -> User:
     """HTML page guard: cookie session only. API keys are deliberately NOT
     accepted here — a page is a browser surface with CSRF protection, and a
-    bearer token must never be able to drive it."""
+    bearer token must never be able to drive it.
+    Until the initial password has been changed every page redirects to /settings."""
     _row, user = current_session(request)
     if user is None:
         raise HTTPException(status_code=302, headers={"Location": LOGIN_REDIRECT})
+    path = request.url.path
+    if user.must_change_pwd and path != "/settings" and not path.startswith("/settings/") \
+            and not path.startswith("/static/") and path != "/logout":
+        raise HTTPException(status_code=302, headers={"Location": "/settings"})
     return user
 
 
@@ -132,7 +167,7 @@ def flash_pop(request: Request) -> tuple[str, str] | None:
     finally:
         db.close()
     kind, _, message = msg.partition("|")
-    return message, kind if kind in ("ok", "error", "warn", "apikey") else "ok"
+    return message, kind if kind in ("ok", "error", "warn", "apikey", "token") else "ok"
 
 
 def base_context(request: Request, user: User | None, **extra: Any) -> dict:
@@ -154,7 +189,10 @@ def base_context(request: Request, user: User | None, **extra: Any) -> dict:
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    """Client IP for the login throttle and the session list. X-Forwarded-For is only
+    honoured when FRP_CONSOLE_TRUST_PROXY=1 — otherwise anyone could pick their own IP."""
+    if get_settings().trust_proxy_headers:
+        fwd = request.headers.get("x-forwarded-for")
+        if fwd:
+            return fwd.split(",")[0].strip()[:64]
+    return (request.client.host if request.client else "")[:64]
