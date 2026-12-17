@@ -427,3 +427,21 @@ def test_client_detail_shows_copyable_endpoint(ui, admin, setup):
     r = ui.get("/api/v1/tunnels")
     assert {t["name"]: t["endpoint"] for t in r.json()} == {"ssh": "115.191.2.46:16022", "web": "http://a.example.com:8080"}
 
+
+
+def test_settings_page_single_column_with_server_form_and_password_dialog(ui, admin, env):
+    """Settings = vertical stack: frps public address form, account (password change in a <dialog>),
+    API keys. The dialog opens by itself after a validation error and on a forced password change."""
+    _login(ui, *admin)
+    html = ui.get("/settings").text
+    assert "two-col" not in html
+    assert 'action="/settings/server"' in html and 'name="public_addr"' in html and 'name="vhost_http_port"' in html
+    assert '<dialog id="pwd-dialog" class="pwd-dialog" data-dialog>' in html and 'action="/settings/password"' in html
+    assert 'data-open-dialog="#pwd-dialog"' in html
+    assert "data-open" not in html.split("<dialog")[1].split(">")[0]          # closed by default
+    assert "当前公网地址" in html and "badge-drift\">HTTP" in html              # plain http on this install
+    r = ui.post("/settings/password", data={"_csrf": _csrf(html), "current_password": "wrong-old", "password1": "new-pass-123",
+                                            "password2": "new-pass-123"})
+    assert r.status_code == 200 and "当前密码" in r.text
+    head = r.text.split("<dialog")[1].split(">")[0]
+    assert "data-open" in head and "data-required" not in head                 # error re-opens the dialog, dismissible

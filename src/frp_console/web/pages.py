@@ -150,13 +150,31 @@ async def logout(request: Request):
 
 
 # ====================================================================== settings
+def _public_addr_source(frps, settings) -> str:
+    """Human explanation of how the effective public host was chosen (settings page)."""
+    if settings.frps_public_addr:
+        return "（来自环境变量 FRP_CONSOLE_PUBLIC_ADDR）"
+    if frps.public_addr:
+        return "（此处手动配置）"
+    if service._is_public_host(frps.addr):
+        return "（取自 frps 连接地址）"
+    if service.detect_public_ip():
+        return "（自动探测的本机公网出口 IP，可在下方固定下来）"
+    return "（未配置且探测不到：留空时显示 frps 连接地址）"
+
+
+def _settings_ctx(request, user, error: str = "") -> dict:
+    settings = load_settings()
+    frps = service.single_frps(settings)
+    return dict(error=error, keys=service.apikey_list(), frps=frps, active="settings",
+                console_url=settings.external_url, tls=settings.is_tls,
+                pub_host=service.resolve_public_host(frps, settings), pub_source=_public_addr_source(frps, settings),
+                env_public_addr=settings.frps_public_addr, must_change=bool(user.must_change_pwd))
+
+
 @router.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, user: User = Depends(require_page_user)):
-    settings = load_settings()
-    keys = service.apikey_list()
-    frps = service.single_frps(settings)
-    return _render(request, user, "settings.html", error="", keys=keys, frps=frps, active="settings",
-                   console_url=settings.external_url, tls=settings.is_tls)
+    return _render(request, user, "settings.html", **_settings_ctx(request, user))
 
 
 @router.get("/me/password", response_class=HTMLResponse)
@@ -166,8 +184,7 @@ def my_password_redirect(request: Request, user: User = Depends(require_page_use
 
 
 def _settings_error(request, user, msg):
-    return _render(request, user, "settings.html", error=msg, keys=service.apikey_list(), frps=service.single_frps(load_settings()),
-                   console_url=load_settings().external_url, tls=load_settings().is_tls, active="settings")
+    return _render(request, user, "settings.html", **_settings_ctx(request, user, error=msg))
 
 
 @router.post("/settings/password")

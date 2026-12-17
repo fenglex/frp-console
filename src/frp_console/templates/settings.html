@@ -18,53 +18,96 @@
 </div>
 {% endif %}
 
-<div class="two-col">
-  <div class="card">
-    <h2>修改密码</h2>
-    {% if error %}<div class="banner banner-error">{{ error }}</div>{% endif %}
-    <form method="post" action="/settings/password">
-      <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label>
-      <label>新密码（至少 8 位）<input name="password1" type="password" required minlength="8" autocomplete="new-password"></label>
-      <label>再输一遍 <input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
+{# ------------------------------------------------ 1. 服务端 frps：公网地址（「远端地址」列据此生成） #}
+<div class="card">
+  <div class="card-head">
+    <h2>服务端 frps</h2>
+    <span class="muted small">隧道列表的「远端地址」按这里的公网地址生成</span>
+  </div>
+  <table class="kv">
+    <tr><th>frps 连接地址</th><td><span class="mono">{{ frps.addr }}:{{ frps.port }}</span> <span class="muted small">（来自 console.env 的 FRP_CONSOLE_FRPS_ADDR / PORT / TOKEN，此处只读）</span></td></tr>
+    <tr><th>当前公网地址</th><td><span class="mono">{{ pub_host or '—' }}</span> <span class="muted small">{{ pub_source }}</span></td></tr>
+    <tr><th>控制台地址</th><td><span class="mono">{{ console_url or request.base_url }}</span>{% if tls %} <span class="badge badge-ok">TLS</span>{% else %} <span class="badge badge-drift">HTTP</span>{% endif %}</td></tr>
+  </table>
+  {% if env_public_addr %}
+  <div class="banner banner-warn">公网地址正由环境变量 <code>FRP_CONSOLE_PUBLIC_ADDR={{ env_public_addr }}</code> 覆盖，这里保存的值会在下次读取时被它改回。要在页面里配置，请先从 console.env 删掉该变量并重启 frp-console。</div>
+  {% endif %}
+  <form method="post" action="/settings/server" class="server-form">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <label>公网地址（IP 或域名）<input name="public_addr" value="{{ frps.public_addr }}" maxlength="253" autocomplete="off" placeholder="如 203.0.113.10 或 frps.example.com，不含 http:// 与端口"></label>
+    <div class="inline-row">
+      <label>HTTP 隧道端口<input name="vhost_http_port" type="number" min="0" max="65535" value="{{ frps.vhost_http_port or '' }}" placeholder="80"></label>
+      <label>HTTPS 隧道端口<input name="vhost_https_port" type="number" min="0" max="65535" value="{{ frps.vhost_https_port or '' }}" placeholder="443"></label>
       <button class="btn btn-primary" type="submit">保存</button>
-    </form>
-  </div>
-
-  <div class="card">
-    <div class="card-head">
-      <h2>API Key</h2>
-      <span class="muted small">供脚本 / 大模型调用 <code>/api/v1/*</code></span>
     </div>
-    <form method="post" action="/settings/apikeys" class="inline-row apikey-new">
-      <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <input name="name" placeholder="Key 名称，如：claude、ci-script" required maxlength="64">
-      <button class="btn btn-primary" type="submit">创建 Key</button>
-    </form>
-    {% if keys %}
-    <table class="rowlist apikey-list">
-      <thead><tr><th>名称</th><th>Key</th><th>创建时间</th><th>最近使用</th><th></th></tr></thead>
-      <tbody>
-      {% for k in keys %}
-        <tr>
-          <td>{{ k.name or '(未命名)' }}</td>
-          <td class="mono muted">{{ k.key_hint }}</td>
-          <td class="muted">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-          <td class="muted">{{ k.last_used_at.strftime('%Y-%m-%d %H:%M') if k.last_used_at else '从未' }}</td>
-          <td>
-            <form method="post" action="/settings/apikeys/{{ k.id }}/delete" class="inline" data-confirm="删除后使用该 Key 的脚本会立即失效，确定？">
-              <input type="hidden" name="_csrf" value="{{ csrf }}">
-              <button class="btn btn-danger btn-sm" type="submit">删除</button>
-            </form>
-          </td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    <p class="muted small">Key 只在创建时显示一次；删除后立即失效。用法：<code>Authorization: Bearer fpc_…</code> 或 <code>X-API-Key: fpc_…</code>。</p>
-    {% else %}
-    <p class="muted">还没有 API Key。创建一个后，脚本和大模型工具就能通过 HTTP 接口管理客户端与隧道。</p>
-    {% endif %}
-  </div>
+    <p class="muted small">留空 = 自动：frps 连接地址是公网 IP 时直接使用，否则探测本机公网出口 IP。HTTP/HTTPS 端口留空按 80/443 显示（不带端口号）。</p>
+  </form>
 </div>
+
+{# ------------------------------------------------ 2. 账号 #}
+<div class="card">
+  <div class="card-head">
+    <h2>账号</h2>
+    <span class="muted small">只有一个管理员账号，不开放注册</span>
+  </div>
+  {% if must_change %}<div class="banner banner-warn">当前仍是初始密码（或密码被重置）：请先修改密码，修改前只能访问本页。</div>{% endif %}
+  <table class="kv">
+    <tr><th>用户名</th><td class="mono">{{ user.username }}</td></tr>
+    <tr><th>修改密码</th><td><button class="btn" type="button" data-open-dialog="#pwd-dialog">修改密码…</button></td></tr>
+  </table>
+</div>
+
+{# ------------------------------------------------ 3. API Key #}
+<div class="card">
+  <div class="card-head">
+    <h2>API Key</h2>
+    <span class="muted small">供脚本 / 大模型调用 <code>/api/v1/*</code></span>
+  </div>
+  <form method="post" action="/settings/apikeys" class="inline-row apikey-new">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input name="name" placeholder="Key 名称，如：claude、ci-script" required maxlength="64">
+    <button class="btn btn-primary" type="submit">创建 Key</button>
+  </form>
+  {% if keys %}
+  <table class="rowlist apikey-list">
+    <thead><tr><th>名称</th><th>Key</th><th>创建时间</th><th>最近使用</th><th></th></tr></thead>
+    <tbody>
+    {% for k in keys %}
+      <tr>
+        <td>{{ k.name or '(未命名)' }}</td>
+        <td class="mono muted">{{ k.key_hint }}</td>
+        <td class="muted">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td class="muted">{{ k.last_used_at.strftime('%Y-%m-%d %H:%M') if k.last_used_at else '从未' }}</td>
+        <td>
+          <form method="post" action="/settings/apikeys/{{ k.id }}/delete" class="inline" data-confirm="删除后使用该 Key 的脚本会立即失效，确定？">
+            <input type="hidden" name="_csrf" value="{{ csrf }}">
+            <button class="btn btn-danger btn-sm" type="submit">删除</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">Key 只在创建时显示一次；删除后立即失效。用法：<code>Authorization: Bearer fpc_…</code> 或 <code>X-API-Key: fpc_…</code>。</p>
+  {% else %}
+  <p class="muted">还没有 API Key。创建一个后，脚本和大模型工具就能通过 HTTP 接口管理客户端与隧道。</p>
+  {% endif %}
+</div>
+
+{# ------------------------------------------------ 修改密码弹窗 #}
+<dialog id="pwd-dialog" class="pwd-dialog" data-dialog{% if error or must_change %} data-open{% endif %}{% if must_change %} data-required{% endif %}>
+  <form method="post" action="/settings/password" class="pwd-form">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div class="dlg-head">修改密码</div>
+    {% if error %}<div class="banner banner-error pwd-error">{{ error }}</div>{% endif %}
+    <label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label>
+    <label>新密码（至少 8 位）<input name="password1" type="password" required minlength="8" autocomplete="new-password"></label>
+    <label>再输一遍 <input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
+    <p class="muted small">修改后其他已登录的会话会全部退出。</p>
+    <div class="dlg-actions">
+      {% if not must_change %}<button class="btn" type="button" data-close>取消</button>{% endif %}
+      <button class="btn btn-primary" type="submit">保存新密码</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

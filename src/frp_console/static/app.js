@@ -191,8 +191,32 @@
     });
   }
 
+  // ---- static dialogs rendered by the server (settings: change password).
+  // data-open = show on load (after a validation error, or a forced password change);
+  // data-required = Esc/取消 cannot dismiss it (server enforces the rule anyway).
+  function initDialogs(root) {
+    (root || document).querySelectorAll('dialog[data-dialog]').forEach(function (d) {
+      if (d.dataset.dialogBound) return;
+      d.dataset.dialogBound = '1';
+      d.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { d.close(); }); });
+      d.addEventListener('cancel', function (ev) { if (d.hasAttribute('data-required')) ev.preventDefault(); });
+      if (d.hasAttribute('data-open') && typeof d.showModal === 'function') d.showModal();
+    });
+    (root || document).querySelectorAll('[data-open-dialog]').forEach(function (b) {
+      if (b.dataset.openBound) return;
+      b.dataset.openBound = '1';
+      b.addEventListener('click', function () {
+        var d = document.querySelector(b.getAttribute('data-open-dialog'));
+        if (!d || typeof d.showModal !== 'function') return;
+        d.showModal();
+        var f = d.querySelector('input[type=password]');
+        if (f) f.focus();
+      });
+    });
+  }
+
   function enhance(root) {
-    scanTs(root); initConfirms(root); initCopy(root); initSelect(root); initTunnelForm(root); initPoll(root); initAutoFilters(root);
+    scanTs(root); initDialogs(root); initConfirms(root); initCopy(root); initSelect(root); initTunnelForm(root); initPoll(root); initAutoFilters(root);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { enhance(document); });
   else enhance(document);
