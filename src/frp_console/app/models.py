@@ -37,6 +37,12 @@ class Frps(Base):
     token: Mapped[str] = mapped_column(Text, nullable=False, default="")
     # frps server version (e.g. "0.72.1"), displayed on the dashboard.
     version: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Public host the outside world should use to reach this frps (IP or domain).
+    # Empty = derive it: frps.addr when it is public, else the public IP of this host.
+    public_addr: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    # frps vhostHTTPPort / vhostHTTPSPort (0 = standard 80 / 443); only used to print http(s) endpoints.
+    vhost_http_port: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    vhost_https_port: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -235,4 +241,4 @@ class ApiKey(Base):
     user: Mapped[User] = relationship()
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4

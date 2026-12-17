@@ -211,21 +211,23 @@ def fetch(
     if (os_, arch) == (s_os, s_arch):
         target = extract_dir(settings, version, os_, arch)
         _extract_binaries(dest, target)
-        _write_manifest(
-            target,
-            version=version,
-            os=os_,
-            arch=arch,
-            sha256=digest,
-            url=url,
-            source="download" if not settings.github_mirror else "mirror",
-        )
-        if not keep_archive:
-            dest.unlink(missing_ok=True)
-        return target
+    else:
+        # Other platforms keep only the archive, but still get a manifest: the agent
+        # install verifies X-Sha256 from it, and a missing manifest means "no checksum".
+        target = extract_dir(settings, version, os_, arch)
+        target.mkdir(parents=True, exist_ok=True)
+    _write_manifest(
+        target,
+        version=version,
+        os=os_,
+        arch=arch,
+        sha256=digest,
+        url=url,
+        source="download" if not settings.github_mirror else "mirror",
+    )
     if not keep_archive:
         dest.unlink(missing_ok=True)
-    return dest
+    return dest if (os_, arch) != (s_os, s_arch) else target
 
 
 def _extract_binaries(archive: Path, target: Path) -> None:
@@ -278,13 +280,13 @@ def import_archive(settings: Settings, path: Path, *, keep_archive: bool = True)
     if (os_, arch) == (s_os, s_arch):
         target = extract_dir(settings, version, os_, arch)
         _extract_binaries(dest, target)
-        _write_manifest(target, version=version, os=os_, arch=arch, sha256=digest, url="", source="import")
-        if not keep_archive:
-            dest.unlink(missing_ok=True)
-        return target
+    else:
+        target = extract_dir(settings, version, os_, arch)
+        target.mkdir(parents=True, exist_ok=True)
+    _write_manifest(target, version=version, os=os_, arch=arch, sha256=digest, url="", source="import")
     if not keep_archive:
         dest.unlink(missing_ok=True)
-    return dest
+    return dest if (os_, arch) != (s_os, s_arch) else target
 
 
 def list_cached(settings: Settings) -> list[dict]:
@@ -313,7 +315,8 @@ def list_cached(settings: Settings) -> list[dict]:
 
 
 def list_archives(settings: Settings) -> dict[str, str]:
-    """name -> sha256 (from adjacent manifest when present, else computed lazily on serve)."""
+    """name -> sha256. Taken from the adjacent manifest; archives cached before manifests
+    existed for every platform get their manifest backfilled from the file's own hash."""
     out: dict[str, str] = {}
     if not settings.archive_dir.is_dir():
         return out
@@ -323,6 +326,16 @@ def list_archives(settings: Settings) -> dict[str, str]:
         m = _OS_ARCH_RE.match(p.name.rsplit(".", 1)[0].replace(".tar", ""))
         if not m:
             continue
-        man = read_manifest(extract_dir(settings, m.group(1), m.group(2), m.group(3)))
-        out[p.name] = man.get("sha256", "") if man.get("os") == m.group(2) and man.get("arch") == m.group(3) else ""
+        target = extract_dir(settings, m.group(1), m.group(2), m.group(3))
+        man = read_manifest(target)
+        sha = man.get("sha256", "") if man.get("os") == m.group(2) and man.get("arch") == m.group(3) else ""
+        if not sha and p.is_file():
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                _write_manifest(target, version=m.group(1), os=m.group(2), arch=m.group(3), sha256=sha,
+                                url=man.get("url", ""), source=man.get("source") or "backfill")
+            except OSError:
+                pass  # read-only data dir: still serve the computed hash
+        out[p.name] = sha
     return out

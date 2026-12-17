@@ -106,7 +106,7 @@ async def agent_report(
         reload_ok=_tri(x_reload_ok),
         frpc_running=x_frpc_running.strip().lower() in ("1", "true", "yes"),
         error=error,
-        status_json=body[:20000],
+        status_json=body[:1_000_000],  # ~5k proxies; the old 20k cap silently broke big clients
         frpc_version=x_frpc_version.strip(),
         repaired=x_repaired.strip().lower() in ("1", "true", "yes"),
         running_hash=x_running_hash.strip(),
@@ -122,19 +122,20 @@ def agent_frp_package(os_: str, arch: str, request: Request, authorization: str 
     from ..app import frpbin
 
     settings = get_settings()
-    _client(request, authorization)
+    c = _client(request, authorization)  # noqa: F841 - the package must match THIS client's pinned version
     if os_ not in ("linux", "darwin", "windows") or not _re.fullmatch(r"[a-z0-9_]+", arch or ""):
         raise HTTPException(status_code=400, detail="unsupported platform")
 
+    # The console verifies configs with the frpc of client.frp_version, so the agent must run
+    # exactly that build; never hand out whatever platform archive happens to be cached first.
+    want = frpbin.archive_name(c.frp_version, os_, arch)
     archives = frpbin.list_archives(settings)
-    matches = [
-        (name, sha)
-        for name, sha in archives.items()
-        if name.startswith("frp_") and f"_{os_}_{arch}." in name
-    ]
-    if not matches:
-        raise HTTPException(status_code=404, detail=f"控制台未缓存 frp {os_}/{arch} 发行包，请先在控制台执行 frp fetch")
-    name, sha = matches[0]
-    file_path = settings.archive_dir / name
-    headers = {"X-Sha256": sha, "X-Frp-Version": name.split("_")[1] if "_" in name else ""}
-    return FileResponse(file_path, media_type="application/octet-stream", headers=headers, filename=name)
+    sha = archives.get(want)
+    if not sha:
+        raise HTTPException(
+            status_code=404,
+            detail=f"控制台未缓存 frp {c.frp_version} {os_}/{arch} 发行包，请先执行 frp fetch {c.frp_version} --arch {arch}",
+        )
+    file_path = settings.archive_dir / want
+    headers = {"X-Sha256": sha, "X-Frp-Version": c.frp_version}
+    return FileResponse(file_path, media_type="application/octet-stream", headers=headers, filename=want)

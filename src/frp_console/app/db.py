@@ -89,6 +89,16 @@ def _migrate(conn, from_version: int) -> None:
         # v3: API keys for the JSON API. The table itself is created by create_all();
         # the stamp only matters so a downgrade is detected.
         pass
+    if from_version < 4:
+        # v4: frps.public_addr + vhost ports — used to print copyable tunnel endpoints.
+        cols = [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
+        for name, ddl in (
+            ("public_addr", "TEXT NOT NULL DEFAULT ''"),
+            ("vhost_http_port", "INTEGER NOT NULL DEFAULT 0"),
+            ("vhost_https_port", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if cols and name not in cols:
+                conn.execute(text(f"ALTER TABLE frps ADD COLUMN {name} {ddl}"))
 
 
 def _admin_default_hash() -> str:

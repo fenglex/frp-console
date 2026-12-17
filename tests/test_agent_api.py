@@ -103,9 +103,28 @@ def test_report_error_b64_and_failed_state(client):
 
 
 def test_frp_package_endpoint(client):
-    """Package download requires an installed version for the client's os/arch."""
+    """GET /frp/{os}/{arch} serves the archive imported for THIS client's version and nothing else."""
     tc, service, row, token = client
-    r = tc.get(f"/api/v1/agent/frp/{row.os_arch}/{row.frp_version}")
-    assert r.status_code in (200, 400, 404)     # 200 with the seeded fake package
-    r = tc.get(f"/api/v1/agent/frp/{row.os_arch}/9.9.9")
-    assert r.status_code in (400, 404)          # unknown version -> refuse
+    os_, arch = row.os_arch.split("_", 1)
+    r = tc.get(f"/api/v1/agent/frp/{os_}/{arch}")
+    assert r.status_code == 200                 # seeded fake frp_0.72.1_linux_amd64
+    assert r.headers["X-Frp-Version"] == row.frp_version
+    assert f'filename="frp_0.72.1_{row.os_arch}.tar.gz"' in r.headers["Content-Disposition"]
+    assert r.content[:2] == b"\x1f\x8b"       # gzip magic
+    # other arch of the same version was never imported -> 404 with a hint, never another version
+    r = tc.get(f"/api/v1/agent/frp/linux/arm64")
+    assert r.status_code == 404
+    assert "frp fetch" in r.json()["message"]
+    # a client on a version without any archive gets 404 as well
+    service.client_update("test", row.id, frp_version="9.9.9")
+    r = tc.get(f"/api/v1/agent/frp/{os_}/{arch}")
+    assert r.status_code == 404
+
+
+def test_report_status_json_is_capped(client):
+    """A pathological agent payload must not be stored unbounded."""
+    tc, service, row, token = client
+    r = tc.post("/api/v1/agent/report", content=b"x" * 1_050_000, headers=_report_headers())
+    assert r.status_code == 204
+    acks = service.acks_for(row.id, limit=1)
+    assert acks and len(acks[0].status_json) == 1_000_000

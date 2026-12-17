@@ -7,24 +7,21 @@
 #                                 [--frps-addr 1.2.3.4] [--frps-port 7000] [--frps-token TOKEN]
 #                                 [--frps-version 0.72.1]
 #
+#   --url / --frps-addr 省略时：首次安装自动取公网出口 IP（查不到退回本机网卡地址）。
+#
 # 步骤：检查依赖 → 建 venv 并安装本包 → 写环境文件 → 初始化数据库（建管理员，
 # 打印一次性初始密码）→ 装 systemd 服务并启动 → 健康检查 → （可选）预取 frp 发行包。
-# 幂等：重复执行只做升级，不覆盖已有数据库与密钥。
+# 幂等：重复执行只做升级，不覆盖已有数据库与密钥；console.env 已存在时未传的参数沿用旧值。
 # =============================================================================
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"   # 仓库根（脚本在 src/frp_console/deploy/）
 INSTALL_DIR=/opt/frp-console
-DATA_DIR=/var/lib/frp-console
-PORT=18000
-HOST=0.0.0.0
-PUBLIC_URL=""
+ENV_FILE="$INSTALL_DIR/console.env"
 FETCH_FRP=1
-FRP_VERSION="0.72.1"
-FRPS_ADDR=""
-FRPS_PORT=7000
-FRPS_TOKEN=""
-FRPS_VERSION="$FRP_VERSION"
+# 未显式传入的参数：已有 console.env 时沿用其中的值（升级重跑不会把改过的配置打回默认），
+# 否则用内置默认值。变量先置空，解析完参数再回填。
+PORT=""; HOST=""; PUBLIC_URL=""; DATA_DIR=""; FRPS_ADDR=""; FRPS_PORT=""; FRPS_TOKEN=""; FRP_VERSION=""; FRPS_VERSION=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -39,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     --frps-token) FRPS_TOKEN="${2:?}"; shift 2 ;;
     --frps-version) FRPS_VERSION="${2:?}"; shift 2 ;;
     --no-fetch-frp) FETCH_FRP=0; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
 done
@@ -63,8 +60,37 @@ log "使用解释器 $PY ($($PY -V 2>&1))"
 [[ -f "$SRC_DIR/pyproject.toml" ]] || die "源码目录不对：$SRC_DIR 下没有 pyproject.toml"
 
 detect_ip() {
-  ip -4 addr show scope global 2>/dev/null | awk '/inet /{split($2,a,"/");print a[1];exit}' || true
+  # 第一个非虚拟网卡上的全局 IPv4（跳过 docker*/br-*/veth*/tailscale*/cni*/flannel* 等）
+  ip -4 -o addr show scope global 2>/dev/null \
+    | awk '$2 !~ /^(docker|br-|veth|tailscale|cni|flannel|virbr|tun|zt|wg)/ && $3=="inet" {split($4,a,"/"); print a[1]; exit}' || true
 }
+
+detect_public_ip() {
+  # 公网出口 IP（有 curl 时问外部服务，查不到退回本机地址）
+  local ip=""
+  if command -v curl >/dev/null; then
+    for u in http://ip.sb http://ifconfig.me/ip https://myip.ipip.net; do
+      ip="$(curl -s -m 4 "$u" 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1 || true)"
+      [[ -n "$ip" ]] && break
+    done
+  fi
+  printf '%s' "${ip:-$(detect_ip)}"
+}
+
+# 回填顺序：1) 命令行参数  2) 已有 console.env  3) 内置默认值
+envf() { if [[ -f "$ENV_FILE" ]]; then sed -n "s/^$1=//p" "$ENV_FILE" | head -1; fi; }
+for pair in PORT:FRP_CONSOLE_LISTEN_PORT HOST:FRP_CONSOLE_LISTEN_HOST PUBLIC_URL:FRP_CONSOLE_URL \
+            DATA_DIR:FRP_CONSOLE_DATA_DIR FRPS_ADDR:FRP_CONSOLE_FRPS_ADDR FRPS_PORT:FRP_CONSOLE_FRPS_PORT \
+            FRPS_TOKEN:FRP_CONSOLE_FRPS_TOKEN FRPS_VERSION:FRP_CONSOLE_FRPS_VERSION; do
+  var="${pair%%:*}"
+  if [[ -z "${!var}" ]]; then printf -v "$var" '%s' "$(envf "${pair#*:}")"; fi
+done
+PORT="${PORT:-18000}"; HOST="${HOST:-0.0.0.0}"; DATA_DIR="${DATA_DIR:-/var/lib/frp-console}"; FRPS_PORT="${FRPS_PORT:-7000}"
+FRP_VERSION="${FRP_VERSION:-${FRPS_VERSION:-0.72.1}}"; FRPS_VERSION="${FRPS_VERSION:-$FRP_VERSION}"
+# 首次安装且未指定 --frps-addr：frps 行的 addr 默认是 127.0.0.1，客户端配置会连不上，
+# 所以用公网出口 IP 兜底（升级重跑时上面已沿用 console.env 的旧值，不会走到这里）
+if [[ -z "$FRPS_ADDR" && ! -f "$ENV_FILE" ]]; then FRPS_ADDR="$(detect_public_ip)"; fi
+
 
 log "安装目录 $INSTALL_DIR，数据目录 $DATA_DIR，监听 $HOST:$PORT"
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
@@ -78,8 +104,9 @@ fi
 "$INSTALL_DIR/venv/bin/pip" install "$SRC_DIR" --quiet
 CLI="$INSTALL_DIR/venv/bin/frp-console"
 
-log "写环境文件 $INSTALL_DIR/console.env"
-[[ -n "$PUBLIC_URL" ]] || PUBLIC_URL="http://$(detect_ip):$PORT"
+log "写环境文件 $ENV_FILE"
+# 首次安装：URL 与 frps 地址都默认公网出口 IP（客户端在别的网络里也要能连上）
+if [[ -z "$PUBLIC_URL" ]]; then PUBLIC_URL="http://$FRPS_ADDR:$PORT"; fi
 umask 077
 cat > "$INSTALL_DIR/console.env" <<EOF
 FRP_CONSOLE_DATA_DIR=$DATA_DIR

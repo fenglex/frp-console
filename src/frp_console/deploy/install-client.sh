@@ -183,9 +183,10 @@ report() { # $1 applied_hash $2 changed $3 verify_ok $4 reload_ok $5 repaired $6
 
 if [[ "$CODE" == "304" || "$NEW_SHA" == "$CUR_SHA" ]]; then
   # 配置文本没变，但冷段语义可能变了（X-Frp-Restart=1）：正在跑的 frpc 用的还是旧冷段值，必须重启。
+  RELOAD_OK=1; RESTARTED=0; ERR=""
   if [[ $RUNNING -eq 1 && "$RESTART_FLAG" == "1" ]]; then
     say "cold change flagged on unchanged config -> restart frpc"
-    systemctl restart "frpc-$NAME.service" && RESTARTED=1 || RELOAD_OK=0
+    systemctl restart "frpc-$NAME.service" && RESTARTED=1 || { RELOAD_OK=0; ERR="restart frpc failed (cold change)"; }
     [[ $RESTARTED -eq 1 ]] && sha "$CFG" > "$VAR_DIR/running.sha" 2>/dev/null
     sleep 1
     systemctl is-active --quiet "frpc-$NAME.service" && RUNNING=1 || RUNNING=0
@@ -195,8 +196,11 @@ if [[ "$CODE" == "304" || "$NEW_SHA" == "$CUR_SHA" ]]; then
     fi
     [[ $RESTARTED -eq 1 ]] && say "frpc restarted"
   fi
-  # nothing new; just tell the console we are alive (drift check happens server-side)
-  report "$CUR_SHA" 0 1 1 0 ""
+  # nothing new; just tell the console we are alive (drift check happens server-side).
+  # The report must reflect the restart outcome — an aborted script here would leave the
+  # console without any heartbeat and the client silently stale.
+  report "$CUR_SHA" 0 1 "$RELOAD_OK" 0 "$ERR"
+  [[ $RELOAD_OK -eq 1 ]] || exit 1
   exit 0
 fi
 
@@ -264,6 +268,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# running.sha = hash of the config frpc is about to load. Written on EVERY start (boot, crash
+# recovery, manual restart) so the console's "running config" stays truthful; frpc reload
+# (ExecReload) keeps the old cold section running and deliberately does not touch it.
+ExecStartPre=/bin/sh -c 'test -f $VAR_DIR/config.toml && sha256sum $VAR_DIR/config.toml > $VAR_DIR/running.sha || true'
 ExecStart=$FRPC_BIN_DIR/frpc -c $VAR_DIR/config.toml
 Restart=always
 RestartSec=5

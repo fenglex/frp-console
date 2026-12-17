@@ -29,8 +29,10 @@ def _init_db() -> None:
 
 
 @app.callback()
-def _root_callback() -> None:
-    """Every CLI command needs the DB engine ready."""
+def _root_callback(ctx: typer.Context) -> None:
+    """Every CLI command needs the DB engine ready — except the ones that never touch it."""
+    if ctx.invoked_subcommand in ("version", "serve"):  # serve: create_app() does its own init
+        return
     _init_db()
 
 
@@ -75,9 +77,9 @@ def init(
     typer.secho("数据库已就绪。", fg=typer.colors.GREEN)
     if result:
         typer.secho(f"管理员账号：{result[0]} / {result[1]}（请登录后立即修改密码）", fg=typer.colors.YELLOW, bold=True)
-    frps_rows = service.frps_list()
-    if frps_rows:
-        typer.echo(f"已导入 frp 发行包：{', '.join(sorted({r.frp_version for r in frps_rows}))}")
+    versions = sorted({r["version"] for r in service.frp_list(settings) if r["frpc"]})
+    if versions:
+        typer.echo(f"已导入 frp 发行包：{', '.join(versions)}")
 
 
 @app.command()
@@ -107,6 +109,8 @@ def frps_show_cmd() -> None:
     f = service.frps_list()[0]
     tail = f.token[-4:] if f.token else "-"
     typer.echo(f"{f.name}  {f.addr}:{f.port}  frps_ver={f.version or '-'}  token…{tail}  clients={len(f.clients)}")
+    pub = service.resolve_public_host(f, _settings())
+    typer.echo(f"远端地址主机：{pub or '-'}" + ("" if not f.public_addr else "（public_addr 指定）"))
 
 
 @frps_app.command("set")
@@ -115,11 +119,15 @@ def frps_set_cmd(
     port: int = typer.Option(None, help="bindPort"),
     token: str = typer.Option(None, help="auth.token"),
     version: str = typer.Option(None, help="frps 版本，如 0.72.1"),
+    public_addr: str = typer.Option(None, "--public-addr", help="隧道远端地址使用的主机（公网 IP/域名；空=自动"),
+    vhost_http_port: int = typer.Option(None, "--vhost-http-port", help="frps vhostHTTPPort（0=80）"),
+    vhost_https_port: int = typer.Option(None, "--vhost-https-port", help="frps vhostHTTPSPort（0=443）"),
 ) -> None:
     """修改单个 frps 服务端配置（通常由环境变量 FRP_CONSOLE_FRPS_* 管理）。"""
     f = service.single_frps(_settings())
     try:
-        service.frps_update(_actor(), f.id, addr=addr, port=port, token=token, version=version)
+        service.frps_update(_actor(), f.id, addr=addr, port=port, token=token, version=version,
+                            public_addr=public_addr, vhost_http_port=vhost_http_port, vhost_https_port=vhost_https_port)
     except ServiceError as e:
         raise typer.Exit(_err(e))
     typer.secho("已更新（持久化前请同步 FRP_CONSOLE_FRPS_* 环境变量）", fg=typer.colors.GREEN)
@@ -149,7 +157,7 @@ def client_list_cmd() -> None:
 def client_add(
     name: str = typer.Option(...),
     frps: str = typer.Option("", "--frps", help="frps id 或名称（单 frps 部署可省略）"),
-    frp_version: str = typer.Option(..., help="如 0.72.1（需先 frp fetch 该版本）"),
+    frp_version: str = typer.Option(..., "--frp-version", "--version", help="如 0.72.1（需先 frp fetch 该版本）"),
     os_arch: str = typer.Option("linux_amd64"),
     grp: str = typer.Option("default"),
     admin_port: int = typer.Option(7400),
@@ -206,9 +214,9 @@ def client_show_cmd(target: str = typer.Argument(...)) -> None:
     _echo_client(v.client)
     typer.echo(f"  frp={v.client.frp_version}/{v.client.os_arch} admin_port={v.client.admin_port} agent={v.client.agent_version or '-'}")
     for t in v.tunnels:
-        r = t.remote_port if t.remote_port else (t.custom_domains or t.subdomain or "-")
+        ep = service.tunnel_endpoint(v.frps, t, settings)
         typer.echo(f"  tunnel {t.name:<20} {t.type:<6} {'visitor' if t.kind == 'visitor' else 'proxy':<7} "
-                   f"{t.local_ip}:{t.local_port or '-'} -> {r} {'on' if t.enabled else 'off'}")
+                   f"{t.local_ip}:{t.local_port or '-'} -> {ep or '-'} {'on' if t.enabled else 'off'}")
 
 
 # ---------------------------------------------------------------------- tunnel
@@ -356,10 +364,10 @@ def render(target: str = typer.Argument(...), out: Path = typer.Option(None, "--
     except ServiceError as e:
         raise typer.Exit(_err(e))
     if out:
-        out.write_text(result.config_text, encoding="utf-8")
-        typer.secho(f"已写入 {out}（sha256={result.config_hash}）", fg=typer.colors.GREEN)
+        out.write_text(result.text, encoding="utf-8")
+        typer.secho(f"已写入 {out}（sha256={result.sha256}）", fg=typer.colors.GREEN)
     else:
-        typer.echo(result.config_text)
+        typer.echo(result.text)
 
 
 @app.command()
@@ -460,7 +468,7 @@ def import_json(
             typer.secho("每项至少需要 name 与 type", fg=typer.colors.RED, err=True)
             raise typer.Exit(2)
     try:
-        n = service.import_tunnels(_actor(), cid, items)
+        n = service.import_tunnels(_settings(), _actor(), cid, items)
     except ServiceError as e:
         raise typer.Exit(_err(e))
     typer.secho(f"已导入 {n} 条隧道并发布（push 见变更历史）。", fg=typer.colors.GREEN)

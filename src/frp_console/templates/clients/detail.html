@@ -31,15 +31,16 @@
   </div>
   {% if v.tunnels %}
   <table class="rowlist">
-    <tr><th>名称</th><th>类型</th><th>方向</th><th>本地</th><th>远端/域名</th><th>状态</th><th>运行详情</th><th></th></tr>
-    {% for t in v.tunnels %}
+    <tr><th>名称</th><th>类型</th><th>方向</th><th>本地</th><th>远端地址</th><th>状态</th><th>运行详情</th><th></th></tr>
+    {% for t in v.tunnels %}{% set ep = endpoints.get(t.id, '') if endpoints is defined else '' %}
     <tr>
       <td><code class="mono">{{ t.name }}</code>{% if t.notes %}<div class="muted small">{{ t.notes }}</div>{% endif %}</td>
       <td>{{ t.type }}</td>
       <td>{{ '访问端' if t.kind == 'visitor' else '代理' }}</td>
       <td class="mono">{{ t.local_ip }}:{{ t.local_port if t.local_port else '—' }}</td>
       <td class="mono">
-        {% if t.type in ('tcp','udp') %}{{ t.remote_port }}
+        {% if ep %}<code id="ep-{{ t.id }}">{{ ep }}</code><button class="btn btn-sm ep-copy" type="button" data-copy="#ep-{{ t.id }}" title="复制 {{ ep }}">复制</button>{% if t.kind == 'visitor' %}<div class="muted small">本地访问 {{ t.server_name }}</div>{% endif %}
+        {% elif t.type in ('tcp','udp') %}{{ t.remote_port }}
         {% elif t.type in ('http','https') %}{{ t.custom_domains or t.subdomain }}
         {% elif t.type == 'tcpmux' %}{{ t.custom_domains or t.subdomain }}
         {% elif t.kind == 'visitor' %}→ {{ t.server_name }} @{{ t.bind_addr }}:{{ t.bind_port }}

@@ -135,10 +135,15 @@ class TunnelIn(BaseModel):
 
 @router.get("/tunnels")
 def api_tunnels(client_id: int | None = None, user: User = Depends(require_user)):
+    settings = get_settings()
+    frps_by_id = {f.id: f for f in service.frps_list()}
     return [
         {"id": t.id, "client_id": t.client_id, "kind": t.kind, "name": t.name, "type": t.type, "enabled": t.enabled,
          "local": f"{t.local_ip}:{t.local_port}" if t.kind == "proxy" else f"{t.bind_addr}:{t.bind_port}",
-         "remote": t.remote_port or t.server_name, "rev": t.rev}
+         "remote": t.remote_port or t.server_name,
+         # copy-paste address as seen from where the tunnel is consumed ("" when there is none)
+         "endpoint": service.tunnel_endpoint(frps_by_id.get(t.frps_id), t, settings) if t.frps_id in frps_by_id else "",
+         "rev": t.rev}
         for t in service.tunnel_list(client_id)
     ]
 

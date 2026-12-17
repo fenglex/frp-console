@@ -51,17 +51,21 @@ frp 承担，frp-console 只是每个客户端机器上的一个 sidecar（frpc 
 
 ```bash
 bash src/frp_console/deploy/install-server.sh \
-    --url http://<服务器IP或域名>:18000 \
     --frps-addr <FRPS_IP> --frps-port 7000 \
     --frps-token '<FRPS_TOKEN>' --frps-version 0.72.1
-# 可选：--host 127.0.0.1 --port 18000 --data-dir /var/lib/frp-console --no-fetch-frp
+# 可选：--url http://<服务器IP或域名>:18000 --host 127.0.0.1 --port 18000
+#      --data-dir /var/lib/frp-console --no-fetch-frp
 ```
+
+`--url` 与 `--frps-addr` 可省略：首次安装自动取本机**公网出口 IP**（依次询问 ip.sb / ifconfig.me /
+myip.ipip.net，查不到退回本机网卡地址）。**重复执行即升级**：未传的参数沿用已有
+`console.env` 里的值，不会把改过的配置打回默认。
 
 脚本做完全部事情：建 `/opt/frp-console/venv` 并安装本包 → 初始化数据库（首次启动
 自动创建默认账号 **admin / admin**，登录后请改密）→ 装 systemd 服务 `frp-console`
 并启动 → `/healthz` 健康检查 → 预取 frp 发行包（无外网时仅告警，之后可离线导入）。
 幂等：重复执行即升级，自动迁移旧库（v1→v2 会删除审计表、只保留 admin 账号并把其
-密码重置为 admin）。
+密码重置为 admin；v3→v4 只是给 frps 记录补 `public_addr` / vhost 端口三列，不动数据）。
 
 运维：
 
@@ -104,13 +108,28 @@ FRP_CONSOLE_FRPS_VERSION=0.72.1      # 显示在页脚
 `install-server.sh` 对应参数：`--frps-addr --frps-port --frps-token --frps-version`；
 `frp-console frps show|set` 可查看/修改（环境变量非空时以环境变量为准）。
 
+**隧道远端地址**（客户端详情页隧道表里的「远端地址」列，一键复制，JSON API `GET /tunnels`
+的 `endpoint` 字段）是站在「使用方」角度的完整地址：tcp/udp → `<frps 主机>:<remotePort>`，
+http/https → `http(s)://<首个自定义域名>[:vhost 端口]`，tcpmux → 首个域名，visitor → 本地
+`<bindAddr>:<bindPort>`；stcp/sudp/xtcp 代理本身没有可连地址（需要 visitor），显示为空。
+其中 frps 主机按顺序取：`frp-console frps set --public-addr` 指定的公网地址 → frps 地址本身
+是公网 IP/域名 → 控制台 URL 的主机是公网 → 本机公网出口 IP（自动探测，缓存 10 分钟）。
+frps 绑在内网/回环地址而客户端从外面连的场景，建议显式设置：
+
+```bash
+frp-console frps set --public-addr <公网IP或域名> [--vhost-http-port 8080 --vhost-https-port 8443]
+```
+
 ## CLI 速查
 
 ```
 frp-console init [--yes]                       # 初始化（建库、建管理员）
 frp-console serve [--host] [--port]            # 前台运行（systemd 用的是它）
 frp-console frps show|set [--addr A] [--port N] [--token T] [--version V]
+                         [--public-addr H] [--vhost-http-port P] [--vhost-https-port P]
 frp-console client add <name> --version 0.72.1 [--frps local] [--print-token]
+frp-console client show <client>               # 含每条隧道的远端地址
+frp-console import <client> tunnels.json        # 整组替换隧道定义并下发（字段同 tunnel add）
 frp-console tunnel add <client> ssh --type tcp --local-port 22 --remote-port 16022
 frp-console push <client> [--note ...]         # 手动发布（平时 agent 自动同步，可不 push）
 frp-console verify <client>                    # 立即用 frpc verify 校验 desired
@@ -153,7 +172,7 @@ curl -H "X-API-Key: fpc_xxxxxxxx" http://console:18000/api/v1/clients
 | `POST /clients/{id}/push?note=` | 渲染 → `frpc verify` → 快照 → 标记 desired |
 | `POST /clients/{id}/rollback?snapshot=&note=` | 回滚到指定快照并发新 rev |
 | `GET /clients/{id}/render` | 预览将要下发的配置文本（不落盘） |
-| `GET /tunnels?client_id=` | 隧道列表 |
+| `GET /tunnels?client_id=` | 隧道列表（`endpoint` = 可直接使用的远端地址，可能为空串） |
 | `POST /tunnels` / `PUT /tunnels/{id}` / `DELETE /tunnels/{id}` | 隧道增改删（改完需 push 才生效） |
 | `POST /tunnels/{id}/enabled?value=true|false` | 启用 / 停用 |
 | `GET /snapshots` / `GET /snapshots/{id}` | 快照列表 / 详情（含配置文本） |

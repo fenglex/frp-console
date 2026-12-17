@@ -169,9 +169,9 @@ bash src/frp_console/deploy/install-server.sh \
 | `--src <dir>` | 脚本所在仓库根目录 | 源码目录 |
 | `--host <ip>` | `0.0.0.0` | 监听地址；仅本机反代时可设 `127.0.0.1` |
 | `--port <port>` | `18000` | 控制台监听端口 |
-| `--url <url>` | `http://<本机检测IP>:<port>` | 客户端可达的控制台 URL，用于生成接入命令 |
+| `--url <url>` | `http://<公网出口IP>:<port>` | 客户端可达的控制台 URL，用于生成接入命令（升级重跑沿用 `console.env` 旧值） |
 | `--data-dir <dir>` | `/var/lib/frp-console` | 数据目录（SQLite、快照、frp 包缓存） |
-| `--frps-addr <addr>` | 空 | 客户端可访问的 frps 地址/IP/域名，写入客户端配置 |
+| `--frps-addr <addr>` | 首次安装 = 公网出口 IP | 客户端可访问的 frps 地址/IP/域名，写入客户端配置（升级重跑沿用旧值） |
 | `--frps-port <port>` | `7000` | frps `bindPort` |
 | `--frps-token <token>` | 空 | frps `auth.token`（必须与 frps 一致） |
 | `--frps-version <ver>` | 同 `--frp-version`，默认 `0.72.1` | 仅用于页面页脚展示 |
@@ -182,7 +182,7 @@ bash src/frp_console/deploy/install-server.sh \
 
 1. 检查 root / systemd / Python ≥ 3.11；
 2. 创建 `/opt/frp-console/venv` 并安装当前包（需要访问 PyPI）；
-3. 写入 `/opt/frp-console/console.env`（权限 600）；
+3. 写入 `/opt/frp-console/console.env`（权限 600）；**已存在时未传参数的项沿用旧值**；
 4. 初始化数据库（`/var/lib/frp-console/console.db`）：首次自动创建唯一管理员 **admin / admin**（登录后请立刻改密）；
 5. 安装并启动 systemd 服务 `frp-console.service`；
 6. `/healthz` 健康检查；
@@ -219,6 +219,12 @@ FRP_CONSOLE_FRPS_VERSION=0.72.1
 
 - 首次启动/首次访问时按这些值创建唯一 frps 记录；之后非空环境变量会覆盖库中对应字段。
 - 修改后执行 `systemctl restart frp-console` 生效；页面登录后，页脚会显示 `frps v<版本>`。
+- frps 绑在内网/回环地址、而客户端从公网连时，再设置一个「公网地址」用于隧道远端地址的展示与复制
+  （`frps set --public-addr`，只是数据库字段，不走环境变量）；http/https 隧道用非标 vhost 端口时一并设置：
+  ```bash
+  frp-console frps set --public-addr 203.0.113.10 --vhost-http-port 8080 --vhost-https-port 8443
+  ```
+  不设置时按「frps 地址是公网 → 控制台 URL 主机 → 自动探测公网出口 IP」回退。
 - 也可用 CLI 查看/修改（环境变量优先于数据库，修改后建议同步 `console.env`）：
 
 ```bash
@@ -291,9 +297,11 @@ tail -n 50 /var/lib/frp-console/<name>/agent.log
 
 状态含义：
 
-- `ok`：agent 上报的 applied 哈希与期望一致，frpc 进程在运行且代理正常；
-- `pending`：已发布新配置，等待 agent 下次拉取；
-- `drift`：本地配置/运行状态与期望不一致（例如被手工改动，agent 会拉取期望配置自愈）；
+- `ok`：agent 正在运行的配置就是控制台当前渲染的配置（或最近一次下发版本），frpc 进程在运行且代理正常；
+  隧道/frps 改动不点「下发」也会被 agent 下一轮拉取并判为 ok，但页面会提示「待下发」（尚未 frpc verify + 存快照）；
+- `pending`：尚未下发过配置且客户端还没拉到任何配置，等待 agent 下次拉取；
+- `drift`：客户端运行的配置既不是当前渲染结果、也不是最近一次下发版本（例如被手工改动或拉取中途失败），
+  agent 下一轮会拉取期望配置自愈；
 - `failed`：验证/重载/重载后运行异常，原因见详情页或 agent 日志；
 - `offline`：超过 `FRP_CONSOLE_OFFLINE_AFTER`（默认 90 秒）未收到上报。
 
@@ -507,14 +515,12 @@ staging/                   导入临时目录
 ### 10.3 升级服务端
 
 ```bash
-cd /opt/frp-console-src
-git pull
-bash src/frp_console/deploy/install-server.sh \
-  --url http://<CONSOLE_IP>:18000 --port 18000 \
-  --frps-addr <FRPS_IP> --frps-port 7000 --frps-token '<FRPS_TOKEN>' --frps-version 0.72.1
+cd /opt/frp-console-src && git pull
+bash src/frp_console/deploy/install-server.sh      # 不带参数：沿用已有 console.env 的全部配置
 ```
 
-脚本是幂等的：更新代码、依赖和 systemd 配置，不删除数据库与数据目录。
+脚本是幂等的：更新代码、依赖和 systemd 配置，不删除数据库与数据目录；未传的参数沿用已有
+`console.env`（0.7.0 之前重跑会把端口等打回默认值，升级到 0.7.0 后无需再重复传参）。
 
 > 如使用本地修改/私有部署，也可只同步 Python 包到 venv 的 site-packages 后 `systemctl restart frp-console`。
 
@@ -539,8 +545,11 @@ $CLI status                                     # 客户端状态总览
 $CLI status <client>
 $CLI frps show
 $CLI frps set --addr <FRPS_IP> --port 7000 --token '<FRPS_TOKEN>' --version 0.72.1
-$CLI client add <name> --version 0.72.1         # 可选 --frps、--grp、--os-arch、--admin-port、--print-token
-$CLI tunnel add <client> <name> --type tcp --local-port 22 --remote-port 16022
+$CLI frps set --public-addr <公网IP或域名>    # 隧道「远端地址」用的主机（可选）
+$CLI client show <client>                     # 每条隧道一行：本地 -> 远端地址
+$CLI import <client> tunnels.json             # 整组替换隧道定义并下发（字段同 tunnel add）
+$CLI client add --name <name> --frp-version 0.72.1   # 可选 --frps、--grp、--os-arch、--admin-port、--notes
+$CLI tunnel add --client <client> --name <name> --type tcp --local-port 22 --remote-port 16022
 $CLI push <client> --note "说明"                # 手动发布（平时可交给 agent 自动拉取）
 $CLI verify <client>
 $CLI history <client>

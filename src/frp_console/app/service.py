@@ -7,8 +7,11 @@ in. ORM objects returned are detached but their columns stay readable.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
+import time
 import tomllib
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -17,7 +20,7 @@ from datetime import datetime
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from ..settings import Settings
+from ..settings import Settings, load_settings
 from .auth import gen_password, hash_password, hash_token, new_token
 from .db import session_scope, write_lock
 from .models import (
@@ -131,7 +134,9 @@ def frps_create(actor: str, name: str, addr: str, port: int = 7000, token: str =
 
 
 def frps_update(actor: str, id_or_name, *, name: str | None = None, addr: str | None = None, port: int | None = None,
-                token: str | None = None, notes: str | None = None, version: str | None = None) -> Frps:
+                token: str | None = None, notes: str | None = None, version: str | None = None,
+                public_addr: str | None = None, vhost_http_port: int | None = None,
+                vhost_https_port: int | None = None) -> Frps:
     with write_lock, session_scope() as db:
         row = _get_frps(db, id_or_name)
         if name is not None and name != row.name:
@@ -148,6 +153,12 @@ def frps_update(actor: str, id_or_name, *, name: str | None = None, addr: str | 
             row.notes = notes
         if version is not None:
             row.version = version.strip()
+        if public_addr is not None:
+            row.public_addr = public_addr.strip()
+        if vhost_http_port is not None:
+            row.vhost_http_port = int(vhost_http_port)
+        if vhost_https_port is not None:
+            row.vhost_https_port = int(vhost_https_port)
         db.flush()
         return row
 
@@ -221,17 +232,20 @@ def client_update(actor: str, id_or_name, **fields) -> Client:
     with write_lock, session_scope() as db:
         row = _get_client(db, id_or_name)
         before = {"name": row.name, "frps_id": row.frps_id, "frp_version": row.frp_version, "os_arch": row.os_arch, "admin_port": row.admin_port}
-        if "frps_id" in fields and fields["frps_id"] and int(fields["frps_id"]) != row.frps_id:
-            new_frps = _get_frps(db, int(fields["frps_id"]))
-            if db.scalar(select(Tunnel).where(Tunnel.client_id == row.id, Tunnel.kind == "proxy", Tunnel.type.in_(["tcp", "udp"]), Tunnel.enabled.is_(True), Tunnel.remote_port.isnot(None))):
-                # moving clients between frps instances re-checks port uniqueness via the DB index
-                pass
+        if "frps_id" in fields and fields["frps_id"]:
             try:
-                db.execute(update(Tunnel).where(Tunnel.client_id == row.id).values(frps_id=new_frps.id))
-                db.flush()
-            except IntegrityError:
-                raise ServiceError("切换 frps 失败：存在与目标 frps 上其他客户端冲突的远程端口")
-            row.frps_id = new_frps.id
+                new_frps_id = int(fields["frps_id"])
+            except (TypeError, ValueError):
+                raise ServiceError(f"frps 不存在: {fields['frps_id']!r}", code=404)
+            if new_frps_id != row.frps_id:
+                new_frps = _get_frps(db, new_frps_id)
+                try:
+                    # moving clients between frps instances re-checks port uniqueness via the DB index
+                    db.execute(update(Tunnel).where(Tunnel.client_id == row.id).values(frps_id=new_frps.id))
+                    db.flush()
+                except IntegrityError:
+                    raise ServiceError("切换 frps 失败：存在与目标 frps 上其他客户端冲突的远程端口")
+                row.frps_id = new_frps.id
         if "name" in fields and fields["name"] and fields["name"] != row.name:
             errors = precheck_client(fields["name"], row.frp_version, row.admin_port, row.extra_json)
             if errors:
@@ -243,10 +257,9 @@ def client_update(actor: str, id_or_name, **fields) -> Client:
             row.grp = (fields["grp"] or "default").strip()
         if "frp_version" in fields and fields["frp_version"]:
             v = fields["frp_version"].strip()
-            if not precheck_client(row.name, v, row.admin_port, row.extra_json):
-                pass
-            else:
-                raise ServiceError("frp 版本格式不合法", detail=precheck_client(row.name, v, row.admin_port, row.extra_json)[0])
+            errors = precheck_client(row.name, v, row.admin_port, row.extra_json)
+            if errors:
+                raise ServiceError("frp 版本格式不合法", detail=errors[0])
             row.frp_version = v
         if "os_arch" in fields and fields["os_arch"]:
             row.os_arch = fields["os_arch"].strip()
@@ -347,14 +360,15 @@ def tunnel_create(actor: str, client_id: int, **fields) -> Tunnel:
     with write_lock, session_scope() as db:
         client = _get_client(db, client_id)
         row = Tunnel(client_id=client.id, frps_id=client.frps_id, **data)
+        # Field errors first: a missing type must read as a field error, not as a NOT NULL constraint.
+        errors = precheck_tunnels([row])
+        if errors:
+            raise ServiceError("隧道字段有误", detail="; ".join(errors))
         try:
             db.add(row)
             db.flush()
         except IntegrityError as e:
             raise ServiceError(_integrity_message(e, data))
-        errors = precheck_tunnels([row])
-        if errors:
-            raise ServiceError("隧道字段有误", detail="; ".join(errors))
         return row
 
 
@@ -425,6 +439,28 @@ class ClientView:
         return "offline" if self.offline else self.client.state
 
 
+def _basis_snapshot(db, c: Client, latest: Snapshot | None) -> Snapshot | None:
+    """Snapshot whose cold section the client's frpc is actually running.
+
+    The restart decision compares cold sections against the config that is RUNNING
+    (running_hash → applied_hash), never the latest snapshot: a reload does not pick up
+    cold changes, and a second publish while the client is offline must not lose the
+    restart requirement just because the (never applied) previous snapshot already
+    carried the new cold values."""
+    for h in (c.running_hash, c.applied_hash):
+        if not h:
+            continue
+        snap = db.scalar(
+            select(Snapshot)
+            .where(Snapshot.client_id == c.id, Snapshot.sha256 == h)
+            .order_by(Snapshot.id.desc())
+            .limit(1)
+        )
+        if snap:
+            return snap
+    return latest
+
+
 def client_view(settings: Settings, id_or_name) -> ClientView:
     with session_scope() as s:
         c = _get_client(s, id_or_name)
@@ -432,24 +468,7 @@ def client_view(settings: Settings, id_or_name) -> ClientView:
         tunnels = list(c.tunnels)
         last_push = s.scalar(select(Push).where(Push.client_id == c.id).order_by(Push.id.desc()).limit(1))
         latest = s.scalar(select(Snapshot).where(Snapshot.client_id == c.id).order_by(Snapshot.id.desc()).limit(1))
-        # 冷段重启判断的基准是客户端**正在运行**的配置（applied_hash 对应的快照），
-        # 而不是最新快照——否则 push 后客户端一次 reload 拿不到冷段新值也无人再要求重启。
-        applied_snap = None
-        if c.running_hash or c.applied_hash:
-            # 依次按「真正运行中的配置」(running_hash) → 「已应用的配置」(applied_hash) 查快照；
-            # reload 不改变运行中的冷段，所以重启判断必须以运行中为准。
-            for h in (c.running_hash, c.applied_hash):
-                if not h:
-                    continue
-                applied_snap = s.scalar(
-                    select(Snapshot)
-                    .where(Snapshot.client_id == c.id, Snapshot.sha256 == h)
-                    .order_by(Snapshot.id.desc())
-                    .limit(1)
-                )
-                if applied_snap:
-                    break
-        basis = applied_snap or latest
+        basis = _basis_snapshot(s, c, latest)
         rr, err = None, ""
         try:
             rr = render(c, frps, tunnels, prev_cold_hash=basis.cold_hash if basis else None)
@@ -511,6 +530,7 @@ def _publish(db, settings: Settings, client: Client, actor: str, note: str) -> P
     frps = db.get(Frps, client.frps_id)
     tunnels = list(client.tunnels)
     latest = db.scalar(select(Snapshot).where(Snapshot.client_id == client.id).order_by(Snapshot.id.desc()).limit(1))
+    basis = _basis_snapshot(db, client, latest)
 
     def fail(err: str, output: str = "") -> PushOutcome:
         p = Push(client_id=client.id, status="failed", verify_ok=False, error=err, verify_output=output, requested_by=actor)
@@ -522,7 +542,7 @@ def _publish(db, settings: Settings, client: Client, actor: str, note: str) -> P
     if errors:
         return fail("结构性预检失败", "\n".join(f"- {e}" for e in errors))
     try:
-        rr = render(client, frps, tunnels, prev_cold_hash=latest.cold_hash if latest else None)
+        rr = render(client, frps, tunnels, prev_cold_hash=basis.cold_hash if basis else None)
     except RenderError as e:
         return fail("渲染失败", str(e))
     if client.desired_hash == rr.sha256:
@@ -612,6 +632,45 @@ def rollback(settings: Settings, actor: str, client_id: int, snapshot_id: int, n
         except IntegrityError as e:
             raise ServiceError("回滚失败：快照中的隧道与当前 frps 上其他隧道冲突（" + _integrity_message(e, {}) + "）")
         return _publish(db, settings, client, actor, note or f"回滚到快照 #{snap.id}（rev {snap.rev}）")
+
+
+def import_tunnels(settings: Settings, actor: str, client_id: int, items: list[dict]) -> int:
+    """Replace the client's whole tunnel set with `items` (same fields as tunnel_create)
+    and publish in one go. Returns the number of tunnels imported."""
+    rows_data = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get("name") or not it.get("type"):
+            raise ServiceError("每条隧道至少需要 name 与 type")
+        d = _coerce_tunnel(it)
+        d.setdefault("kind", "proxy")
+        d.setdefault("enabled", True)
+        rows_data.append(d)
+    rows = [Tunnel(client_id=client_id, frps_id=0, **d) for d in rows_data]
+    errors = precheck_tunnels([tunnel_to_def(r) for r in rows])
+    if errors:
+        raise ServiceError("隧道字段有误", detail="; ".join(errors))
+    with write_lock, session_scope() as db:
+        client = db.get(Client, client_id)
+        if client is None:
+            raise ServiceError(f"客户端不存在: {client_id}", code=404)
+        for t in list(client.tunnels):
+            db.delete(t)
+        db.flush()
+        try:
+            for r in rows:
+                r.frps_id = client.frps_id
+                db.add(r)
+            db.flush()
+            db.expire(client, ["tunnels"])  # the collection still caches the deleted rows
+            client.tunnels  # reload before render/publish
+        except IntegrityError as e:
+            raise ServiceError("导入失败：隧道冲突（" + _integrity_message(e, {}) + "）")
+        try:
+            _publish(db, settings, client, actor, f"导入 {len(rows)} 条隧道")
+        except ServiceError as e:
+            if "无需下发" not in e.message:
+                raise
+        return len(rows)
 
 
 def verify_desired(settings: Settings, actor: str, client_id: int) -> VerifyResult:
@@ -714,20 +773,25 @@ def ingest_report(
         db.add(Ack(client_id=c.id, push_id=latest_push.id if latest_push else None, applied_hash=applied_hash or "", changed=changed,
                    verify_ok=verify_ok, reload_ok=reload_ok, frpc_running=frpc_running, error=error or "", status_json=status_json or ""))
 
-        # state resolution
+        # state resolution. The agent pulls the LIVE render (edits/frps changes take effect without a
+        # push), so "in sync" means it runs what the console renders now — not only the last push.
+        live_sha = _live_sha(db, c)
+        applied = applied_hash or ""
+        in_sync = bool(live_sha) and applied == live_sha
         detail = ""
         if error:
             state = "failed"
             detail = error
-        elif not c.desired_hash:
+        elif not in_sync and not c.desired_hash:
             state, detail = "pending", "等待控制台首次下发"
-        elif (applied_hash or "") != c.desired_hash:
+        elif not in_sync and applied != c.desired_hash:
             state = "drift"
-            detail = f"客户端已应用 {applied_hash[:12] or '空'} ≠ 期望 {c.desired_hash[:12]}（将在下个周期自动重试）"
+            detail = f"客户端已应用 {applied[:12] or '空'} ≠ 期望 {c.desired_hash[:12]}（将在下个周期自动重试）"
         elif not frpc_running:
             state, detail = "failed", "frpc 进程未运行"
         else:
-            bad = proxies_not_running(status_json, c.desired_hash and latest_push and db.get(Snapshot, latest_push.snapshot_id) if latest_push and latest_push.snapshot_id else None)
+            snap = db.get(Snapshot, latest_push.snapshot_id) if latest_push and latest_push.snapshot_id else None
+            bad = proxies_not_running(status_json, snap)
             if bad:
                 state = "drift"
                 detail = "代理未运行: " + ", ".join(bad)
@@ -740,7 +804,7 @@ def ingest_report(
             if error:
                 latest_push.status = "failed"
                 latest_push.error = error
-            elif (applied_hash or "") == c.desired_hash and not bad_if_any(state):
+            elif applied == c.desired_hash and not bad_if_any(state):
                 latest_push.status = "applied"
                 latest_push.applied_at = now
 
@@ -754,6 +818,14 @@ def ingest_report(
         ids = [r for r in db.scalars(select(Ack.id).where(Ack.client_id == c.id).order_by(Ack.id.desc()).offset(settings.ack_keep))]
         if ids:
             db.execute(delete(Ack).where(Ack.id.in_(ids)))
+
+
+def _live_sha(db, c: Client) -> str:
+    """sha256 of what /desired serves right now ('' when it does not render)."""
+    try:
+        return render(c, db.get(Frps, c.frps_id), list(c.tunnels)).sha256
+    except RenderError:
+        return ""
 
 
 def bad_if_any(state: str) -> bool:
@@ -983,3 +1055,86 @@ def frp_list(settings: Settings) -> list[dict]:
     from .frpbin import list_cached
 
     return list_cached(settings)
+
+
+# ====================================================================== tunnel endpoints
+# Where the outside world reaches a tunnel. Host resolution order:
+#   frps.public_addr (explicit) -> frps.addr (when public) -> console URL host (when public)
+#   -> this machine's public IP (queried once, cached).
+_PUBLIC_IP_SERVICES = ("http://ip.sb", "http://ifconfig.me/ip", "https://myip.ipip.net")
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_public_ip_cache: tuple[float, str] = (0.0, "")
+
+
+def _is_public_host(host: str | None) -> bool:
+    """A domain is taken as public; an IP must not be loopback/private/link-local/reserved."""
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+
+
+def detect_public_ip(timeout: float = 3.0) -> str:
+    """Public IPv4 of this machine as seen from the internet ('' when unreachable). Cached 10 min."""
+    global _public_ip_cache
+    ts, ip = _public_ip_cache
+    if ip and time.time() - ts < 600:
+        return ip
+    if time.time() - ts < 300 and ts:  # a failed lookup is not retried for 5 min (keeps pages fast offline)
+        return ip
+    import httpx
+
+    for url in _PUBLIC_IP_SERVICES:
+        try:
+            r = httpx.get(url, timeout=timeout)
+            m = _IPV4_RE.search(r.text)
+            if r.status_code == 200 and m and _is_public_host(m.group(0)):
+                _public_ip_cache = (time.time(), m.group(0))
+                return m.group(0)
+        except Exception:  # noqa: BLE001 - any network error -> try the next service
+            continue
+    _public_ip_cache = (time.time(), "")
+    return ""
+
+
+def resolve_public_host(frps: Frps, settings: Settings | None = None) -> str:
+    """Host (IP or domain) the outside world uses to reach this frps."""
+    if frps.public_addr:
+        return frps.public_addr
+    if _is_public_host(frps.addr):
+        return frps.addr
+    if settings is None:
+        settings = load_settings()
+    if settings.external_url:
+        from urllib.parse import urlparse
+
+        host = urlparse(settings.external_url).hostname or ""
+        if _is_public_host(host):
+            return host
+    return detect_public_ip() or frps.addr or ""
+
+
+def _with_port(scheme: str, host: str, port: int) -> str:
+    return f"{scheme}://{host}" if not port or port == {"http": 80, "https": 443}[scheme] else f"{scheme}://{host}:{port}"
+
+
+def tunnel_endpoint(frps: Frps, t: Tunnel, settings: Settings | None = None) -> str:
+    """Copy-paste address of a tunnel as seen from where it is consumed. '' when there is none
+    (stcp/sudp/xtcp proxies need a visitor; http with only a subdomain needs frps' subDomainHost)."""
+    if t.kind == "visitor":
+        return f"{t.bind_addr or '127.0.0.1'}:{t.bind_port}" if t.bind_port else ""
+    if t.type in ("tcp", "udp"):
+        return f"{resolve_public_host(frps, settings)}:{t.remote_port}" if t.remote_port else ""
+    if t.type in ("http", "https", "tcpmux"):
+        domain = (t.custom_domains or "").split(",")[0].strip()
+        if not domain:
+            return ""
+        if t.type == "http":
+            return _with_port("http", domain, frps.vhost_http_port)
+        if t.type == "https":
+            return _with_port("https", domain, frps.vhost_https_port)
+        return domain
+    return ""

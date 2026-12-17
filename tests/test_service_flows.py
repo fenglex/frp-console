@@ -109,6 +109,43 @@ def test_ingest_report_state_machine(setup):
     assert service.client_get(c2.id).state == "pending"
 
 
+def test_edit_without_push_is_ok_when_agent_runs_live_render(setup):
+    """The agent pulls the live render, so an edit that was never pushed must not read as drift
+    once the agent runs exactly what the console renders now; the published version stays."""
+    service, client, _ = setup
+    from frp_console.settings import load_settings
+
+    s = load_settings()
+    out = service.push_publish(s, "tester", client.id)
+    ok_status = '{"tcp":[{"name":"ssh","type":"tcp","status":"running","remote_addr":"127.0.0.1:16022"}]}'
+
+    def report(**kw):
+        base = dict(applied_hash=out.push.sha256, prev_hash="", changed=True, verify_ok=True,
+                    reload_ok=True, frpc_running=True, error="", status_json=ok_status,
+                    frpc_version="0.72.1", repaired=False)
+        base.update(kw)
+        service.ingest_report(s, client.id, **base)
+        return service.client_get(client.id)
+
+    assert report().state == "ok"
+    t = service.tunnel_list(client.id)[0]
+    service.tunnel_update("t", t.id, local_port=2222)             # not pushed
+    live = service.render_only(s, client.id).sha256
+    assert live != out.push.sha256
+    c = report(applied_hash=live, prev_hash=out.push.sha256)
+    assert c.state == "ok", c.state_detail
+    assert c.desired_hash == out.push.sha256                       # published version unchanged
+    assert _view(s, client.id).pending                              # UI still offers 下发 (snapshot + verify)
+    assert report(applied_hash="deadbeef").state == "drift"         # anything else is still drift
+    # never-pushed client that already runs the live config is ok, not "pending"
+    c2, _ = service.client_create("tester", name="node2", frps_id=client.frps_id, frp_version="0.72.1")
+    live2 = service.render_only(s, c2.id).sha256
+    service.ingest_report(s, c2.id, applied_hash=live2, prev_hash="", changed=True, verify_ok=True,
+                          reload_ok=True, frpc_running=True, error="", status_json="", frpc_version="0.72.1",
+                          repaired=False)
+    assert service.client_get(c2.id).state == "ok"
+
+
 def test_report_marks_push_applied(setup):
     service, client, _ = setup
     from frp_console.settings import load_settings
@@ -212,7 +249,7 @@ def test_v1_to_v2_migration(env, monkeypatch):
 
     eng2 = create_engine(f"sqlite:///{db_path}")
     with eng2.begin() as conn:
-        assert conn.execute(text("PRAGMA user_version")).scalar() == 3
+        assert conn.execute(text("PRAGMA user_version")).scalar() == 4
         assert "version" in [r[1] for r in conn.execute(text("PRAGMA table_info(frps)"))]
         tables = [r[0] for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))]
         assert "audit" not in tables
@@ -223,3 +260,96 @@ def test_v1_to_v2_migration(env, monkeypatch):
 
     assert user_authenticate("admin", "admin") is not None
     assert user_authenticate("bob", "x") is None
+
+
+def test_tunnel_endpoint_uses_server_public_host(setup, monkeypatch):
+    """Copy-paste address: frps bound to a private address -> public egress IP; explicit
+    public_addr / public bind addr wins; http gets scheme + non-standard vhost port; visitor is local."""
+    service, client, _ = setup
+    from frp_console.app import service as svc
+    from frp_console.settings import load_settings
+
+    s = load_settings()
+    frps = service.frps_list()[0]                 # 127.0.0.1:17000
+    t = service.tunnel_list(client.id)[0]         # tcp ssh -> 16022
+    monkeypatch.setattr(svc, "detect_public_ip", lambda timeout=3.0: "203.0.113.9")
+    assert service.tunnel_endpoint(frps, t, s) == "203.0.113.9:16022"
+    monkeypatch.setattr(svc, "detect_public_ip", lambda timeout=3.0: "")
+    assert service.tunnel_endpoint(frps, t, s) == "127.0.0.1:16022"   # nothing detected -> bind addr
+
+    h = service.tunnel_create("t", client.id, name="web", type="http", local_ip="127.0.0.1", local_port=80,
+                              custom_domains="a.example.com, b.example.com")
+    v = service.tunnel_create("t", client.id, name="dbv", kind="visitor", type="stcp", server_name="db",
+                              bind_addr="127.0.0.1", bind_port=13306)
+    stcp = service.tunnel_create("t", client.id, name="db", type="stcp", local_ip="127.0.0.1", local_port=3306)
+    assert service.tunnel_endpoint(frps, h, s) == "http://a.example.com"
+    assert service.tunnel_endpoint(frps, v, s) == "127.0.0.1:13306"
+    assert service.tunnel_endpoint(frps, stcp, s) == ""                # needs a visitor: nothing to copy
+
+    frps = service.frps_update("t", frps.id, addr="115.191.2.46", vhost_http_port=8080)
+    assert service.tunnel_endpoint(frps, t, s) == "115.191.2.46:16022"
+    assert service.tunnel_endpoint(frps, h, s) == "http://a.example.com:8080"
+    frps = service.frps_update("t", frps.id, public_addr="frps.example.net")
+    assert service.tunnel_endpoint(frps, t, s) == "frps.example.net:16022"
+    assert service.tunnel_endpoint(frps, h, s) == "http://a.example.com:8080"
+
+
+def test_import_tunnels_replaces_set_and_publishes(setup):
+    service, client, _ = setup
+    from frp_console.settings import load_settings
+
+    s = load_settings()
+    n = service.import_tunnels(s, "t", client.id, [
+        {"name": "web", "type": "http", "local_ip": "127.0.0.1", "local_port": 8080, "custom_domains": "a.example.com"},
+        {"name": "ssh2", "type": "tcp", "local_ip": "127.0.0.1", "local_port": "2222", "remote_port": "16023"},
+    ])
+    assert n == 2
+    assert sorted(t.name for t in service.tunnel_list(client.id)) == ["ssh2", "web"]
+    assert {t.name: t.remote_port for t in service.tunnel_list(client.id)}["ssh2"] == 16023
+    assert service.client_get(client.id).state == "pending"
+    # invalid item -> refused before anything changes
+    with pytest.raises(ServiceError) as e:
+        service.import_tunnels(s, "t", client.id, [{"name": "bad", "type": "tcp", "local_port": 22}])
+    assert "remotePort" in e.value.detail
+    with pytest.raises(ServiceError):
+        service.import_tunnels(s, "t", client.id, [{"type": "tcp"}])
+    assert sorted(t.name for t in service.tunnel_list(client.id)) == ["ssh2", "web"]
+    with pytest.raises(ServiceError) as e:
+        service.import_tunnels(s, "t", 9999, [])
+    assert e.value.code == 404
+
+
+def test_invalid_relations_are_service_errors(setup):
+    service, client, _ = setup
+    with pytest.raises(ServiceError) as e:
+        service.client_update("t", client.id, frps_id="nope")
+    assert e.value.code == 404
+    with pytest.raises(ServiceError) as e:
+        service.tunnel_create("t", client.id, name="bad name", type="tcp", local_ip="127.0.0.1", local_port=22,
+                              remote_port=16099)
+    assert "名称" in e.value.detail                       # validation message, not an IntegrityError
+
+
+def test_cold_basis_follows_running_hash(setup):
+    """Cold section basis = the snapshot frpc actually runs (running_hash), else the latest."""
+    service, client, _ = setup
+    from frp_console.app.db import session_scope
+    from frp_console.app.models import Client, Snapshot
+    from frp_console.app.service import _basis_snapshot
+    from frp_console.settings import load_settings
+
+    s = load_settings()
+    out1 = service.push_publish(s, "tester", client.id)
+    service.tunnel_create("t", client.id, name="web", type="http", local_ip="127.0.0.1", local_port=80,
+                          custom_domains="a.example.com")
+    out2 = service.push_publish(s, "tester", client.id)
+    with session_scope() as db:
+        c = db.get(Client, client.id)
+        latest = db.query(Snapshot).filter_by(client_id=c.id).order_by(Snapshot.rev.desc()).first()
+        assert latest.sha256 == out2.push.sha256
+        c.running_hash, c.applied_hash = "", ""
+        assert _basis_snapshot(db, c, latest) is latest
+        c.running_hash, c.applied_hash = out1.push.sha256, out2.push.sha256
+        assert _basis_snapshot(db, c, latest).sha256 == out1.push.sha256
+        c.running_hash = "f" * 64
+        assert _basis_snapshot(db, c, latest) is latest            # unknown hash -> latest
