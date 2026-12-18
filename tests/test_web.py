@@ -458,8 +458,10 @@ def test_panel_shows_only_latest_three_acks(ui, admin):
     with _db.db_session() as s, s.begin():
         for i in range(5):
             s.add(Ack(client_id=c.id, applied_hash=f"hash{i}0000000000000000"))
-    txt = ui.get(f"/clients/{c.id}/panel").text
-    line = txt.split("最近回执：", 1)[1].split("</div>", 1)[0]
-    assert all(f"hash{i}00" in line for i in (2, 3, 4))          # newest three
-    assert "hash000" not in line and "hash100" not in line        # older ones are cut
-    assert txt.count("applied=") == 3 and line.count(" · ") == 2
+    # both the first full render (detail includes panel.html) and the polled fragment
+    for url in (f"/clients/{c.id}", f"/clients/{c.id}/panel"):
+        txt = ui.get(url).text
+        line = txt.split("最近回执：", 1)[1].split("</div>", 1)[0]
+        assert all(f"hash{i}00" in line for i in (2, 3, 4)), url   # newest three
+        assert "hash000" not in line and "hash100" not in line, url  # older ones are cut
+        assert txt.count("applied=") == 3 and line.count(" · ") == 2, url

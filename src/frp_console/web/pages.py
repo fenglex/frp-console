@@ -339,7 +339,7 @@ def client_detail(request: Request, client_id: int, user: User = Depends(require
     settings = load_settings()
     view = service.client_view(settings, client_id)
     pushes = service.push_list(client_id, limit=10)
-    acks = service.acks_for(client_id, limit=8)
+    acks = service.acks_for(client_id, limit=3)  # panel.html includes acks on first render too
     endpoints = {t.id: service.tunnel_endpoint(view.frps, t, settings) for t in view.tunnels}
     return _render(request, user, "clients/detail.html", view=view, v=view, pushes=pushes, acks=acks, endpoints=endpoints,
                    active="clients")
