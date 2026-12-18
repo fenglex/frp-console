@@ -445,3 +445,21 @@ def test_settings_page_single_column_with_server_form_and_password_dialog(ui, ad
     assert r.status_code == 200 and "当前密码" in r.text
     head = r.text.split("<dialog")[1].split(">")[0]
     assert "data-open" in head and "data-required" not in head                 # error re-opens the dialog, dismissible
+
+
+def test_panel_shows_only_latest_three_acks(ui, admin):
+    """轮询面板的「最近回执」只展示最新 3 条（旧的留在 DB/详情里，不在页面上铺开）。"""
+    from frp_console.app import db as _db, service
+    from frp_console.app.models import Ack
+
+    username, password = admin
+    _login(ui, username, password)
+    c, _ = service.client_create(username, name="node1", frps_id=service.single_frps().id, frp_version="0.72.1")
+    with _db.db_session() as s, s.begin():
+        for i in range(5):
+            s.add(Ack(client_id=c.id, applied_hash=f"hash{i}0000000000000000"))
+    txt = ui.get(f"/clients/{c.id}/panel").text
+    line = txt.split("最近回执：", 1)[1].split("</div>", 1)[0]
+    assert all(f"hash{i}00" in line for i in (2, 3, 4))          # newest three
+    assert "hash000" not in line and "hash100" not in line        # older ones are cut
+    assert txt.count("applied=") == 3 and line.count(" · ") == 2

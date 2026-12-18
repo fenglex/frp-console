@@ -350,7 +350,7 @@ def client_panel(request: Request, client_id: int, user: User = Depends(require_
     """Polled fragment: status + latest reports only."""
     settings = load_settings()
     view = service.client_view(settings, client_id)
-    acks = service.acks_for(client_id, limit=5)
+    acks = service.acks_for(client_id, limit=3)
     pushes = service.push_list(client_id, limit=5)
     return templates.TemplateResponse(
         request, "clients/panel.html", base_context(request, user, v=view, acks=acks, pushes=pushes)
