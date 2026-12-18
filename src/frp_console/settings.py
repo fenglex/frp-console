@@ -53,7 +53,7 @@ class Settings:
     external_url: str = ""
     # A client is displayed as offline when it has not reported for this long.
     offline_after: int = 90
-    session_idle_minutes: int = 30
+    session_idle_minutes: int = 15
     # None = auto: Secure cookie as soon as the console is served over TLS (see is_tls).
     secure_cookie: bool | None = None
     # TLS termination inside the console (uvicorn). Both must be set to enable.
@@ -126,7 +126,7 @@ def load_settings(data_dir: Path | str | None = None) -> Settings:
         data_dir=Path(data_dir).expanduser() if data_dir else default_data_dir(),
         external_url=os.environ.get("FRP_CONSOLE_URL", "").rstrip("/"),
         offline_after=_env_int("FRP_CONSOLE_OFFLINE_AFTER", 90),
-        session_idle_minutes=_env_int("FRP_CONSOLE_SESSION_IDLE_MINUTES", 30),
+        session_idle_minutes=_env_int("FRP_CONSOLE_SESSION_IDLE_MINUTES", 15),
         secure_cookie=None if os.environ.get("FRP_CONSOLE_SECURE_COOKIE", "") == "" else _env_bool("FRP_CONSOLE_SECURE_COOKIE"),
         tls_certfile=os.environ.get("FRP_CONSOLE_TLS_CERTFILE", "").strip(),
         tls_keyfile=os.environ.get("FRP_CONSOLE_TLS_KEYFILE", "").strip(),
