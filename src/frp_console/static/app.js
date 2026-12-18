@@ -152,12 +152,9 @@
     var timer = null;
     function sessionExpired() {
       if (timer) { clearInterval(timer); timer = null; }
-      host.classList.add('session-expired');
-      host.innerHTML =
-        '<div class="session-expired-banner">' +
-          '<div><strong>登录已过期</strong><span class="muted"> 页面内容已停止刷新，请重新登录后继续。</span></div>' +
-          '<a class="btn btn-primary" href="/login">重新登录</a>' +
-        '</div>';
+      // Don't leave the operator staring at stale content with a banner: go to the login page
+      // directly, where /login?expired=1 shows the explanation.
+      window.location.replace('/login?expired=1');
     }
     function tick() {
       fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' }, redirect: 'follow' })

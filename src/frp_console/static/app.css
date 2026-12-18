@@ -64,9 +64,6 @@ table.kv th { width: 130px; }
 .banner-warn { background: var(--warn-bg); color: var(--warn); border-color: #ecd3a7; }
 .banner-info { background: #e8f1fd; color: #1d4f91; border-color: #c3d9f5; }
 .banner-info .code { margin: 8px 0 0; }
-.session-expired-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  background: var(--warn-bg); color: var(--ink); border: 1px solid #ecd3a7; border-radius: 8px; padding: 14px 18px; margin: 14px 0; }
-.session-expired-banner .btn { margin: 0; }
 
 .btn { display: inline-block; border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 13.5px; }
 .btn:hover { border-color: #b9c4d6; background: #f7f9fc; text-decoration: none; }

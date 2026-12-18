@@ -465,3 +465,13 @@ def test_panel_shows_only_latest_three_acks(ui, admin):
         assert all(f"hash{i}00" in line for i in (2, 3, 4)), url   # newest three
         assert "hash000" not in line and "hash100" not in line, url  # older ones are cut
         assert txt.count("applied=") == 3 and line.count(" · ") == 2, url
+
+
+def test_session_expiry_in_browser_redirects_to_login(ui, admin):
+    """页面内轮询发现 session 过期时，不再停留当前页显示横幅，而是自动跳 /login?expired=1。"""
+    js = ui.get("/static/app.js").text
+    assert "window.location.replace('/login?expired=1')" in js
+    assert "页面内容已停止刷新" not in js and "session-expired-banner" not in js
+    assert "session-expired-banner" not in ui.get("/static/app.css").text
+    # the login page it lands on explains why
+    assert "登录已过期，请重新登录。" in ui.get("/login?expired=1").text
