@@ -73,7 +73,6 @@ table.kv th { width: 130px; }
 .btn-danger:hover { background: var(--err-bg); }
 .btn-ghost { background: transparent; border-color: #33415e; color: #b9c4d6; }
 .btn-sm { padding: 3px 10px; font-size: 12.5px; }
-.ep-copy { margin-left: 6px; padding: 1px 8px; font-size: 12px; }
 .btn-block { width: 100%; }
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
 

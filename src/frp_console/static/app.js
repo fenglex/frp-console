@@ -79,13 +79,25 @@
         var el = document.querySelector(btn.getAttribute('data-copy'));
         if (!el) return;
         var text = (el.value !== undefined && el.tagName === 'INPUT') ? el.value : el.textContent.trim();
-        (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () {
+        function flash() {
           var old = btn.textContent; btn.textContent = '已复制';
           setTimeout(function () { btn.textContent = old; }, 1200);
-        }, function () {
-          var r = document.createRange(); r.selectNodeContents(el);
-          var s = getSelection(); s.removeAllRanges(); s.addRange(r);
-        });
+        }
+        function fallback() {
+          // Plain-HTTP pages are not a secure context: navigator.clipboard is missing.
+          // Select the text and let execCommand copy it (still works on http://<ip>).
+          if (el.select) { el.focus(); el.select(); }
+          else {
+            var r = document.createRange(); r.selectNodeContents(el);
+            var s = getSelection(); s.removeAllRanges(); s.addRange(r);
+          }
+          try { if (document.execCommand('copy')) flash(); } catch (e) { /* leave selection in place */ }
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(flash, fallback);
+        } else {
+          fallback();
+        }
       });
     });
   }

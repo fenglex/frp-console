@@ -414,7 +414,7 @@ def test_json_api_never_redirects(ui, admin):
 
 
 def test_client_detail_shows_copyable_endpoint(ui, admin, setup):
-    """Tunnel table shows the server's public address with a copy button; JSON API carries `endpoint`."""
+    """Tunnel table shows the server's public address (no dead copy button); JSON API carries `endpoint`."""
     service, client, _ = setup
     service.frps_update("test", client.frps_id, addr="115.191.2.46", vhost_http_port=8080)
     service.tunnel_create("test", client.id, name="web", type="http", local_ip="127.0.0.1", local_port=80,
@@ -422,7 +422,7 @@ def test_client_detail_shows_copyable_endpoint(ui, admin, setup):
     _login(ui, *admin)
     r = ui.get(f"/clients/{client.id}")
     assert r.status_code == 200, r.text
-    assert 'id="ep-' in r.text and 'data-copy="#ep-' in r.text
+    assert 'id="ep-' in r.text and 'data-copy="#ep-' not in r.text
     assert "115.191.2.46:16022" in r.text and "http://a.example.com:8080" in r.text
     r = ui.get("/api/v1/tunnels")
     assert {t["name"]: t["endpoint"] for t in r.json()} == {"ssh": "115.191.2.46:16022", "web": "http://a.example.com:8080"}

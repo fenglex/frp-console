@@ -39,7 +39,7 @@
       <td>{{ '访问端' if t.kind == 'visitor' else '代理' }}</td>
       <td class="mono">{{ t.local_ip }}:{{ t.local_port if t.local_port else '—' }}</td>
       <td class="mono">
-        {% if ep %}<code id="ep-{{ t.id }}">{{ ep }}</code><button class="btn btn-sm ep-copy" type="button" data-copy="#ep-{{ t.id }}" title="复制 {{ ep }}">复制</button>{% if t.kind == 'visitor' %}<div class="muted small">本地访问 {{ t.server_name }}</div>{% endif %}
+        {% if ep %}<code id="ep-{{ t.id }}">{{ ep }}</code>{% if t.kind == 'visitor' %}<div class="muted small">本地访问 {{ t.server_name }}</div>{% endif %}
         {% elif t.type in ('tcp','udp') %}{{ t.remote_port }}
         {% elif t.type in ('http','https') %}{{ t.custom_domains or t.subdomain }}
         {% elif t.type == 'tcpmux' %}{{ t.custom_domains or t.subdomain }}
